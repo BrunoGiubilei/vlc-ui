@@ -95,8 +95,8 @@ class _SyncJob(QRunnable):
                         raise RuntimeError(f"could not create the playlist: {playlist_id}")
                     store.set_playlist(station, playlist_id)
 
-                resp = yt.add_playlist_items(playlist_id, [video_id])
-                ok = isinstance(resp, dict) and "SUCCEEDED" in str(resp.get("status", ""))
+                resp = yt.add_playlist_items(playlist_id, [video_id], duplicates=True)
+                ok = isinstance(resp, dict) and ("SUCCEEDED" in str(resp.get("status", "")) or "playlistEditResults" in resp)
                 if ok:
                     store.mark(row["id"], 1, video_id)
                     failures = 0

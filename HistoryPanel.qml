@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 
 // Drawer content: songs played on the radio streams, grouped by day,
-// with a filter by station. Colors and sizes come from the `theme` context property.
+// with a filter by station, search bar, and YouTube sync status/playback.
 Item {
     id: root
     implicitWidth: 340
@@ -46,6 +46,46 @@ Item {
                 }
             }
 
+            // Search bar for filtering all history songs
+            Rectangle {
+                width: parent.width
+                height: 32
+                radius: 16
+                color: theme.track
+
+                TextInput {
+                    id: searchInput
+                    anchors {
+                        fill: parent
+                        leftMargin: 12
+                        rightMargin: 12
+                    }
+                    verticalAlignment: TextInput.AlignVCenter
+                    text: historyModel.filterText
+                    color: theme.text
+                    font.family: theme.fontFamily
+                    font.pixelSize: theme.fontSize - 1
+                    selectByMouse: true
+
+                    onTextChanged: {
+                        if (historyModel.filterText !== text) {
+                            historyModel.setFilterText(text)
+                        }
+                    }
+
+                    Text {
+                        anchors.fill: parent
+                        verticalAlignment: Text.AlignVCenter
+                        text: "Search history..."
+                        color: theme.text
+                        opacity: 0.4
+                        visible: !parent.text && !parent.activeFocus
+                        font.family: theme.fontFamily
+                        font.pixelSize: theme.fontSize - 1
+                    }
+                }
+            }
+
             // station filter: "All" plus one chip per station in the history
             Flow {
                 width: parent.width
@@ -80,7 +120,7 @@ Item {
         ListView {
             id: list
             anchors {
-                top: header.bottom; topMargin: 6
+                top: header.bottom; topMargin: 10
                 left: parent.left; leftMargin: 14
                 right: parent.right; rightMargin: 14
                 bottom: parent.bottom; bottomMargin: 10
@@ -115,6 +155,8 @@ Item {
                 required property string coverUrl
                 required property string time
                 required property string station
+                required property int ytStatus
+                required property string ytVideoId
                 property bool current: playId === historyModel.currentId
 
                 width: list.width
@@ -129,16 +171,36 @@ Item {
                     clip: true
                     Image {
                         anchors.fill: parent
-                        source: row.coverUrl        // only the URL is stored, nothing is cached
+                        source: row.coverUrl
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true
+                    }
+
+                    // Play overlay button if synced with YouTube
+                    Rectangle {
+                        anchors.fill: parent
+                        color: "#80000000"
+                        visible: row.ytStatus === 1 && (hoverPlay.hovered || mousePlay.pressed)
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\u25b6"
+                            color: "white"
+                            font.pixelSize: 16
+                        }
+
+                        HoverHandler { id: hoverPlay; cursorShape: Qt.PointingHandCursor }
+                        TapHandler {
+                            id: mousePlay
+                            onTapped: historyModel.playYoutube(row.ytVideoId, row.station)
+                        }
                     }
                 }
 
                 Column {
                     anchors.left: coverBox.right
                     anchors.leftMargin: 10
-                    anchors.right: timeText.left
+                    anchors.right: statusIndicator.left
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 2
@@ -154,7 +216,6 @@ Item {
                     }
                     Text {
                         width: parent.width
-                        // in the "All" view, also show which station played it
                         text: historyModel.station === "" && row.station !== ""
                               ? row.artist + " \u00b7 " + row.station
                               : row.artist
@@ -164,6 +225,67 @@ Item {
                         font.family: theme.fontFamily
                         font.pixelSize: theme.fontSize - 2
                     }
+                }
+
+                // YouTube sync status indicator / badge / play button
+                Item {
+                    id: statusIndicator
+                    anchors.right: timeText.left
+                    anchors.rightMargin: 8
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 20; height: 20
+
+                    // 1 = Synced (Play button or check)
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 18; height: 18
+                        radius: 9
+                        color: theme.accent
+                        visible: row.ytStatus === 1
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "\u25b6"
+                            color: theme.chrome
+                            font.pixelSize: 9
+                            font.bold: true
+                        }
+
+                        HoverHandler { cursorShape: Qt.PointingHandCursor }
+                        TapHandler {
+                            onTapped: historyModel.playYoutube(row.ytVideoId, row.station)
+                        }
+                    }
+
+                    // 0 = Pending / Not synced yet
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: 8; height: 8
+                        radius: 4
+                        color: theme.text
+                        opacity: 0.3
+                        visible: row.ytStatus === 0
+                    }
+
+                    // 2 = Not found on YouTube Music
+                    Text {
+                        anchors.centerIn: parent
+                        text: "\u2715"
+                        color: theme.text
+                        opacity: 0.4
+                        font.pixelSize: 11
+                        font.bold: true
+                        visible: row.ytStatus === 2
+                    }
+
+                    // Tooltip description
+                    ToolTip.visible: statusMouse.hovered
+                    ToolTip.text: {
+                        if (row.ytStatus === 1) return "Synced to YouTube Music (Click to play playlist)"
+                        if (row.ytStatus === 2) return "Not found on YouTube Music"
+                        return "Pending sync to YouTube Music"
+                    }
+                    HoverHandler { id: statusMouse }
                 }
 
                 Text {
@@ -183,7 +305,7 @@ Item {
         Text {
             anchors.centerIn: parent
             visible: list.count === 0
-            text: "No songs yet.\nPlay a station that reports\nthe current song."
+            text: historyModel.filterText !== "" ? "No songs matching search." : "No songs yet.\nPlay a station that reports\nthe current song."
             horizontalAlignment: Text.AlignHCenter
             color: theme.text
             opacity: 0.7

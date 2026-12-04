@@ -2,6 +2,9 @@ import os
 import sys
 from pathlib import Path
 
+# Ensure Node.js is in PATH for yt-dlp YouTube signature solving
+os.environ["PATH"] = "/tmp/node/bin:" + os.environ.get("PATH", "")
+
 import vlc
 from PySide6.QtCore import (QObject, Property, Signal, Slot, QTimer, QUrl, Qt, QRectF,
                             QVariantAnimation, QEasingCurve)
@@ -373,6 +376,7 @@ class Window(QWidget):
         # Play history (SQLite) in a side drawer, opened from the control bar
         self.history = HistoryStore()
         self.history_model = HistoryModel(self.history, self)
+        self.history_model.playYoutubeRequested.connect(self.on_play_youtube)
         self.yt_sync = YtMusicSync(self)
         self.drawer = HistoryDrawer(self.history_model, self.yt_sync, THEME_STATE)
         self.yt_sync.schedule(5000)  # sends songs left pending from previous runs
@@ -429,21 +433,8 @@ class Window(QWidget):
         self.mpris.start()
 
     def closeEvent(self, e):
-        # Without a system tray there is nowhere to hide, so closing really quits
-        if self._quitting or not QSystemTrayIcon.isSystemTrayAvailable():
-            self.quit_app()
-            e.accept()
-            return
-        e.ignore()
-        self.hide()
-        if not self._tray_notified:
-            self._tray_notified = True
-            self.tray.showMessage(
-                "VLC UI",
-                "Still running in the system tray. Use Quit in the tray menu to exit.",
-                QSystemTrayIcon.Information,
-                4000,
-            )
+        self.quit_app()
+        e.accept()
 
     def show_window(self):
         # Also restores a minimized window, keeping it maximized if it was
@@ -609,7 +600,75 @@ class Window(QWidget):
             self._art_url = cache_cover(result["data"], result["url"])
         self.notify_song()
 
-    def notify_song(self):
+    def on_play_youtube(self, video_id, station):
+        print(f"[vlc-ui debug] on_play_youtube called with video_id={video_id}, station={station}", file=sys.stderr)
+        if not video_id:
+            print("[vlc-ui debug] video_id is empty, aborting.", file=sys.stderr)
+            return
+        try:
+            from yt_dlp import YoutubeDL
+            from pathlib import Path
+            import tempfile, json
+
+            auth_file = Path.home() / ".config" / "vlc-ui" / "ytmusic_browser.json"
+            print(f"[vlc-ui debug] auth_file exists: {auth_file.is_file()}", file=sys.stderr)
+
+            ydl_opts = {
+                'format': 'ba',
+                'noplaylist': True,
+                'quiet': False,
+                'extractor-args': {'youtube': {'player_client': ['mweb', 'web']}},
+            }
+
+            temp_cookie = None
+            # Do not use cookiefile for yt-dlp playback extraction to prevent YouTube format blocking
+            if False and auth_file.is_file():
+                try:
+                    data = json.loads(auth_file.read_text())
+                    cookie_str = data.get('cookie', '')
+                    if cookie_str:
+                        lines = ['# Netscape HTTP Cookie File']
+                        for item in cookie_str.split(';'):
+                            if '=' in item:
+                                parts = item.strip().split('=', 1)
+                                name, val = parts[0].strip(), parts[1].strip()
+                                if name:
+                                    lines.append(f'.youtube.com\tTRUE\t/\tTRUE\t0\t{name}\t{val}')
+                        if len(lines) > 1:
+                            fd, temp_cookie = tempfile.mkstemp(text=True)
+                            with open(fd, 'w') as f:
+                                f.write('\n'.join(lines))
+                            ydl_opts['cookiefile'] = temp_cookie
+                            print(f"[vlc-ui debug] created temp cookie file at {temp_cookie}", file=sys.stderr)
+                except Exception as ex:
+                    print(f"[vlc-ui debug] failed to parse cookies: {ex}", file=sys.stderr)
+
+            os.environ['PATH'] = '/tmp/node/bin:' + os.environ.get('PATH', '')
+            print(f"[vlc-ui debug] starting yt-dlp extraction for https://www.youtube.com/watch?v={video_id}", file=sys.stderr)
+            try:
+                with YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+                    audio_url = info.get('url') if info else None
+                    print(f"[vlc-ui debug] yt-dlp extracted audio_url: {audio_url}", file=sys.stderr)
+                    if audio_url:
+                        print(f"[vlc-ui debug] passing audio_url to VLC _play()", file=sys.stderr)
+                        self._play(self.instance.media_new(audio_url), stream=True, url=audio_url, name=info.get('title', 'YouTube Audio'), uri=audio_url)
+                        return
+            finally:
+                if temp_cookie and Path(temp_cookie).exists():
+                    Path(temp_cookie).unlink()
+                    print(f"[vlc-ui debug] removed temp cookie file", file=sys.stderr)
+
+        except Exception as e:
+            print(f"[vlc-ui] could not extract YouTube stream for {video_id}: {e}", file=sys.stderr)
+            import traceback
+            traceback.print_exc()
+
+        QMessageBox.warning(
+            self,
+            "YouTube Playback",
+            "Could not extract playable stream from YouTube Music.",
+        )
         # A desktop notification for the new song, only while the window is out of sight
         info = self._song_info
         if not info or not info["text"]:
