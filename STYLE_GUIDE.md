@@ -68,29 +68,30 @@ The split matters: if a QML file can see a name, it is `camelCase`. If only Pyth
 - Platform-specific embedding (`set_xwindow`) lives in one place (`Window.open_media`). If Windows or macOS support is added, extend that spot with a platform switch instead of scattering checks.
 - Do not set `QT_QPA_PLATFORM` in documentation examples without saying why (Wayland, XWayland). See the README, "Platform notes".
 
-### 2.8 Play history, drawer and YouTube Music
+### 2.8 Play history, drawers and radio URLs
 
 - The play history lives in SQLite at `~/.local/share/vlc-ui/history.db`, never in the repository. `history_store.py` owns the schema, deduplication and the sync columns; do not read or write the database from QML or from `main.py` directly.
 - `HistoryStore.record()` compares only with the last song of the same station: the station API is polled, so the same song is reported many times. Do not add a time-based deduplication window.
 - `HistoryModel` is a `QAbstractListModel`; add a role and a `roleNames()` entry instead of exposing Python dicts to QML.
-- The history is shown in `HistoryPanel.qml`, a `QQuickWidget` in the canvas `QHBoxLayout` next to the video. Never use a QML `Popup` over the video: libVLC draws into a native X11 window. Animate `setFixedWidth()` in Python (`HistoryDrawer`), not `maximumWidth`.
+- The history is shown in `HistoryPanel.qml`, a `QQuickWidget` in the canvas `QHBoxLayout` next to the video. Never use a QML `Popup` over the video: libVLC draws into a native X11 window.
+- Both side panels extend `SideDrawer` in `main.py` (`HistoryDrawer` on the right, `SettingsDrawer` on the left). Animate `setFixedWidth()` there, not `maximumWidth`, and keep each panel's content in its own QML file.
 - Record the song at the end of `_on_now_playing`, after the bar and the cover panel were updated. A database error must not break the now-playing display.
 - `YtMusicSync` runs in a `QThreadPool` job with its own SQLite connection. Do not share the main-thread connection with it; report progress through Qt signals.
-- Menus opened from a `QQuickWidget` are native `QMenu`s built in `MenuController`. Do not use a QML `Popup` there: the bars have a fixed height and the popup would be clipped.
+- Radio URLs are persisted in the `radio_urls` table through `RadioUrlStore`/`RadioUrlModel` (`radio_urls.py`). `Window.open_url()` is the single place that remembers a URL, so every entry point (settings drawer, `Ctrl+N` dialog, tray, command line) feeds the same list. Do not keep URLs in QML or in a separate JSON file.
 
 ## 3. QML
 
 ### 3.1 Files and imports
 
-- Each visual area is one QML file named in `PascalCase` (`TopBar.qml`, `ControlBar.qml`, `HistoryPanel.qml`).
-- Import only `QtQuick` (add other modules only when needed; `HistoryPanel.qml` also imports `QtQuick.Controls` for the scroll bar).
+- Each visual area is one QML file named in `PascalCase` (`TopBar.qml`, `ControlBar.qml`, `HistoryPanel.qml`, `SettingsPanel.qml`).
+- Import only `QtQuick` (add other modules only when needed; the drawer panels also import `QtQuick.Controls` for `ScrollBar` and `TextField`).
 - Theme values come from the `theme` context property (`theme.chrome`, `theme.bg`, ...). There is no QML singleton or `qmldir`; each `QQuickWidget` receives the same `ThemeState` object from `make_quick` or `set_contexts`.
-- QML files are loaded directly by name from `make_quick` (or `HistoryDrawer`); no registration step is needed for a new file.
-- Root item of a bar is a `Rectangle` with `id: root`, `color` from `theme`, and `implicitHeight` from the matching `theme` token. `HistoryPanel.qml` is an `Item` because it is placed in the layout by Python.
+- QML files are loaded directly by name from `make_quick` or from a `SideDrawer` subclass; no registration step is needed for a new file.
+- Root item of a bar is a `Rectangle` with `id: root`, `color` from `theme`, and `implicitHeight` from the matching `theme` token. The drawer panels (`HistoryPanel.qml`, `SettingsPanel.qml`) are `Item`s because they are placed in the layout by Python.
 
 ### 3.2 Theme and design tokens
 
-- Colors, font family, font size, bar heights and radii come from the `theme` context property (`theme.chrome`, `theme.fontSize`, ...). No hard-coded hex colors or magic sizes in `TopBar.qml`, `ControlBar.qml` or `HistoryPanel.qml`.
+- Colors, font family, font size, bar heights and radii come from the `theme` context property (`theme.chrome`, `theme.fontSize`, ...). No hard-coded hex colors or magic sizes in `TopBar.qml`, `ControlBar.qml`, `HistoryPanel.qml` or `SettingsPanel.qml`.
 - Python widgets get the same values from `THEME_STATE.tokens` (`theme.py`), for example `THEME_STATE.tokens["canvas"]` or `THEME_STATE.tokens["barHeight"]`. Do not copy a color or size into Python.
 - If the design needs a new value, add it to `METRICS` or to every palette in `themes.py`, expose it as a property on `ThemeState` in `theme.py`, then use `theme.<name>` in QML.
 - Token names describe the role, not the value (`track`, `played`, `accent`), so a palette change does not rename anything.
@@ -110,7 +111,7 @@ The split matters: if a QML file can see a name, it is `camelCase`. If only Pyth
 - Use `HoverHandler`, `TapHandler` and `DragHandler` for simple interaction.
 - Use `MouseArea` only for press-and-drag sliders (seek bar, volume), where it needs `onPressed` plus `onPositionChanged` while `pressed`.
 - Clamp slider math to `0..1` before calling a controller, as the seek and volume handlers do.
-- QML calls controllers by their context name: `win.openMedia()`, `player.togglePlay()`, `player.toggleHistory()`, `menu.showThemeMenu()`, `historyModel.setStation(name)`. QML does not compute playback state; it displays what the controller reports.
+- QML calls controllers by their context name: `win.openMedia()`, `win.toggleSettings()`, `win.playStream(url)`, `player.togglePlay()`, `player.toggleHistory()`, `historyModel.setStation(name)`, `radioUrls.forget(url)`. QML does not compute playback state; it displays what the controller reports.
 - Time is formatted with the shared `fmt(ms)` helper in `ControlBar.qml` (`HH:MM:SS`). Reuse it for any new time display.
 
 ### 3.5 Icons

@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, 
 
 from history_model import HistoryModel
 from history_store import HistoryStore
-from menus import MenuController
 from nowplaying import NowPlayingSource, find_source, load_sources
+from radio_urls import RadioUrlModel, RadioUrlStore
 from ytmusic_sync import YtMusicSync
 from mpris import EMPTY_STATE, MprisService, cache_cover
 from nowplaying_panel import NowPlayingPanel
@@ -147,6 +147,7 @@ class PlayerController(QObject):
 
 class WindowController(QObject):
     folderChanged = Signal()
+    settingsRequested = Signal()
 
     def __init__(self, window):
         super().__init__()
@@ -196,6 +197,16 @@ class WindowController(QObject):
     @Slot()
     def openUrl(self):
         self.window.open_url_dialog()
+
+    @Slot()
+    def toggleSettings(self):
+        # The settings drawer lives in the main window; it listens to this signal
+        self.settingsRequested.emit()
+
+    @Slot(str, result=bool)
+    def playStream(self, text):
+        # Used by the settings drawer: no modal warning, the QML shows the error
+        return self.window.open_url(text, quiet=True)
 
 
 class RoundedFrame(QFrame):
@@ -259,26 +270,22 @@ def make_quick(contexts, qml, height):
     return w
 
 
-class HistoryDrawer(QQuickWidget):
-    """Side drawer with the play history. It sits next to the video (not over it),
-    because the libVLC video is a native X11 window and cannot be overlapped safely."""
+class SideDrawer(QQuickWidget):
+    """Side drawer that sits next to the video (not over it), because the libVLC
+    video is a native X11 window and cannot be overlapped safely."""
 
     WIDTH = 340
 
-    def __init__(self, history_model, yt_sync, theme_state):
+    def __init__(self, qml, contexts, theme_state):
         super().__init__()
         self.setResizeMode(QQuickWidget.SizeRootObjectToView)
         # The corners around the rounded panel show the window color
         self.setClearColor(QColor(theme_state.tokens["chrome"]))
-        set_contexts(self, {
-            "historyModel": history_model,
-            "ytSync": yt_sync,
-            "theme": theme_state,
-        })
-        self.setSource(QUrl.fromLocalFile(str(HERE / "HistoryPanel.qml")))
+        set_contexts(self, contexts)
+        self.setSource(QUrl.fromLocalFile(str(HERE / qml)))
         if self.status() != QQuickWidget.Ready:
             for err in self.errors():
-                print("HistoryPanel.qml:", err.toString(), file=sys.stderr)
+                print(f"{qml}:", err.toString(), file=sys.stderr)
         self.setFixedWidth(0)
         self.setVisible(False)
         self._open = False
@@ -307,6 +314,28 @@ class HistoryDrawer(QQuickWidget):
         self.setClearColor(QColor(tokens["chrome"]))
 
 
+class HistoryDrawer(SideDrawer):
+    """Play history drawer, opened from the list icon in the control bar."""
+
+    def __init__(self, history_model, yt_sync, theme_state):
+        super().__init__("HistoryPanel.qml", {
+            "historyModel": history_model,
+            "ytSync": yt_sync,
+            "theme": theme_state,
+        }, theme_state)
+
+
+class SettingsDrawer(SideDrawer):
+    """Theme selector and radio URL history, opened from the three-dot icon."""
+
+    def __init__(self, radio_model, win_ctrl, theme_state):
+        super().__init__("SettingsPanel.qml", {
+            "radioUrls": radio_model,
+            "win": win_ctrl,
+            "theme": theme_state,
+        }, theme_state)
+
+
 class Window(QWidget):
     def __init__(self):
         super().__init__()
@@ -329,10 +358,9 @@ class Window(QWidget):
 
         self.player_ctrl = PlayerController(self.mp)
         self.win_ctrl = WindowController(self)
-        self.menu_ctrl = MenuController(self, THEME_STATE)
 
         self.top = make_quick(
-            {"win": self.win_ctrl, "menu": self.menu_ctrl, "theme": THEME_STATE},
+            {"win": self.win_ctrl, "theme": THEME_STATE},
             "TopBar.qml",
             THEME["topBarHeight"],
         )
@@ -349,13 +377,20 @@ class Window(QWidget):
         self.drawer = HistoryDrawer(self.history_model, self.yt_sync, THEME_STATE)
         self.yt_sync.schedule(5000)  # sends songs left pending from previous runs
         self.player_ctrl.historyRequested.connect(self.drawer.toggle)
+
+        # Theme selector and remembered radio URLs in a drawer on the left
+        self.radio_store = RadioUrlStore()
+        self.radio_model = RadioUrlModel(self.radio_store, self)
+        self.settings_drawer = SettingsDrawer(self.radio_model, self.win_ctrl, THEME_STATE)
+        self.win_ctrl.settingsRequested.connect(self.settings_drawer.toggle)
         THEME_STATE.changed.connect(self.apply_theme)
 
         # Canvas area: 10px side margins and 1px gap below the top bar (from the design)
         canvas = QWidget()
         cl = QHBoxLayout(canvas)
         cl.setContentsMargins(THEME["canvasMargin"], 1, THEME["canvasMargin"], 0)
-        cl.setSpacing(0)  # the gap to the drawer is drawn inside HistoryPanel.qml
+        cl.setSpacing(0)  # the gaps to the drawers are drawn inside the QML panels
+        cl.addWidget(self.settings_drawer)
         cl.addWidget(self.video, 1)
         cl.addWidget(self.drawer)
 
@@ -430,6 +465,7 @@ class Window(QWidget):
         self.mp.stop()
         self.yt_sync.stop()
         self.history.close()
+        self.radio_store.close()
         QApplication.quit()
 
     def apply_theme(self):
@@ -438,6 +474,7 @@ class Window(QWidget):
         self.video.setStyleSheet("background:" + tokens["canvas"])
         self.panel.set_theme(tokens)
         self.drawer.set_theme(tokens)
+        self.settings_drawer.set_theme(tokens)
 
     def open_media(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -469,17 +506,25 @@ class Window(QWidget):
         if ok:
             self.open_url(text)
 
-    def open_url(self, text):
+    def open_url(self, text, quiet=False):
         url = normalize_stream_url(text)
         if url is None:
-            QMessageBox.warning(
-                self,
-                "Open network stream",
-                "Enter a valid stream URL, for example https://example.com/radio.mp3",
-            )
-            return
+            if not quiet:
+                QMessageBox.warning(
+                    self,
+                    "Open network stream",
+                    "Enter a valid stream URL, for example https://example.com/radio.mp3",
+                )
+            return False
         self.win_ctrl.set_folder(QUrl(url).host())
+        self.radio_model.remember(url, self._stream_label(url))
         self._play(self.instance.media_new(url), stream=True, url=url, uri=url)
+        return True
+
+    def _stream_label(self, url):
+        # Friendly station name from nowplaying.json, or the stream host
+        config = find_source(url, getattr(self, "sources", []))
+        return self._station_name(config, url) if config else QUrl(url).host()
 
     def open_argument(self, arg):
         # A URL or a file path given on the command line

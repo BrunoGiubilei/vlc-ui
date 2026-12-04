@@ -134,9 +134,9 @@ If an already-open panel keeps the old icon, restart Cinnamon (or log out and ba
 ## Usage
 
 - Click the **folder icon** (or the folder label) in the top bar to open a media file.
-- Click the **three-dot icon** in the top bar to pick a theme: the original design or one of the four Catppuccin flavors. The choice is applied immediately and saved for the next run.
+- Click the **hamburger menu icon** (sidebar) in the top bar to open the **settings drawer** on the left: pick the original design or one of the four Catppuccin flavors (applied immediately and saved for the next run), or paste a radio URL and press **Play**. Every URL you open is kept in the drawer under **Recent stations**, so you can start a station again with one click.
 - Click the **list icon** at the right end of the control bar to open the **history drawer** next to the video. It groups the radio songs by day, has a filter per station and highlights the song that is playing now. The data is stored in `~/.local/share/vlc-ui/history.db`.
-- Press **Ctrl+N** to open a network stream: paste a URL such as `https://example.com/radio.mp3`. A URL without a scheme is treated as `http://`. Supported schemes: http, https, rtsp, rtmp, mms, mmsh, udp, rtp, ftp.
+- Press **Ctrl+N** to open a network stream: paste a URL such as `https://example.com/radio.mp3`. A URL without a scheme is treated as `http://`. Supported schemes: http, https, rtsp, rtmp, mms, mmsh, udp, rtp, ftp. The URL is also added to the settings drawer's recent stations.
 - You can also pass a URL or a file on the command line: `python main.py https://example.com/radio.mp3`.
 - **Closing the window** (the close button or Alt+F4) hides it in the system tray and playback continues. Left click on the tray icon shows or hides the window, middle click plays or pauses, and the right click menu has Show/Hide, Play/Pause, Open network stream and **Quit**. Use Quit to exit the player.
 - If the desktop has no system tray, closing the window quits the player as usual. GNOME shows no tray icons by default; it needs an extension such as AppIndicator and KStatusNotifierItem Support.
@@ -238,8 +238,8 @@ vlc-ui/
 ├── themes.py        # Original palette plus the four Catppuccin flavors
 ├── history_store.py # SQLite play history (~/.local/share/vlc-ui/history.db)
 ├── history_model.py # HistoryModel: plays and station list exposed to the drawer
+├── radio_urls.py    # RadioUrlStore/RadioUrlModel: remembered radio URLs
 ├── ytmusic_sync.py  # Optional sync of the history to private YouTube Music playlists
-├── menus.py         # Native theme selector menu
 ├── nowplaying.json  # Stations that need it (stream match, endpoint, JSON fields)
 ├── vlc-ui           # Launcher script (uses .venv, works from any folder)
 ├── install-desktop.sh  # Installs the launcher, menu entry and icon
@@ -248,6 +248,7 @@ vlc-ui/
 ├── TopBar.qml       # Custom title bar
 ├── ControlBar.qml   # Playback controls
 ├── HistoryPanel.qml # History drawer: day groups, station chips, covers
+├── SettingsPanel.qml # Left drawer: theme selector and remembered radio URLs
 ├── assets/
 │   └── icons/       # SVG icons exported from the Figma design
 └── docs/            # Screenshots used in this README
@@ -259,7 +260,7 @@ vlc-ui/
 - The top bar and the control bar are `QQuickWidget`s that load QML files.
 - `PlayerController` exposes the playback state (position, time, length, volume, playing, and for streams `live`, `statusText` and `title`) to QML and receives actions such as play/pause, seek and volume.
 - `NowPlayingSource` (in `nowplaying.py`) polls a station's web API in a background thread and hands the song to `PlayerController`, which shows it instead of the stream metadata, and the cover to `NowPlayingPanel`, which draws it inside the video frame (a plain Qt widget, visible only while no video is playing). Python widgets take their colors, font and sizes from `ThemeState` (in `theme.py`), which reads the palettes from `themes.py`; QML receives the same object as the `theme` context property, so both sides change together.
-- `HistoryStore` (in `history_store.py`) saves every radio song in SQLite at `~/.local/share/vlc-ui/history.db`; `HistoryModel` (in `history_model.py`) exposes the rows and the station list to `HistoryPanel.qml`. `Window` shows that panel in a `HistoryDrawer` next to the video, because the native libVLC video cannot be overlapped. `YtMusicSync` (in `ytmusic_sync.py`) adds the pending rows to private YouTube Music playlists in a background thread. `MenuController` (in `menus.py`) builds the native theme menu; native `QMenu`s are used because the bars are fixed-height `QQuickWidget`s and a QML popup would be clipped.
+- `HistoryStore` (in `history_store.py`) saves every radio song in SQLite at `~/.local/share/vlc-ui/history.db`; `HistoryModel` (in `history_model.py`) exposes the rows and the station list to `HistoryPanel.qml`. `Window` shows that panel in a `HistoryDrawer` next to the video, because the native libVLC video cannot be overlapped. `YtMusicSync` (in `ytmusic_sync.py`) adds the pending rows to private YouTube Music playlists in a background thread. `RadioUrlStore`/`RadioUrlModel` (in `radio_urls.py`) keep the radio URLs in the same database, and `SettingsPanel.qml` (shown by `SettingsDrawer`) lists them next to the theme selector. Both drawers share the same `SideDrawer` animation, so they open and close with the same dynamics.
 - `MprisService` (in `mpris.py`) runs the MPRIS D-Bus service in a background thread. `Window` pushes the current state to it on every tick, and the commands it receives (play, pause, seek, volume, open) come back to the Qt thread as a signal.
 - `WindowController` handles window actions (move, minimize, maximize, fullscreen, close, open media, open stream URL). `TrayIcon` is the system tray icon and its menu; closing the window hides it there instead of quitting.
 - The controls sit *below* the video instead of over it, which avoids the compositing conflict between libVLC's native video window and QML overlays.
@@ -275,7 +276,7 @@ Then:
 
 - Single instance: running `vlc-ui` again should show the window that is already in the tray instead of opening a second player
 - Previous / next buttons and a playlist
-- Left sidebar and the remaining entries in the "more options" menu (the theme selector is already there)
+- Left sidebar (the settings drawer with theme selector and radio URLs is already there)
 - Equalizer, subtitles and media settings menus
 - Window resizing from the edges (frameless window)
 - Overlay controls on top of the video (libVLC video callbacks or libmpv)
