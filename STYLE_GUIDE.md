@@ -9,7 +9,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together.
 - **Language:** code, comments, identifiers, commit messages and docs are in English.
 - **Indentation:** 4 spaces in Python and QML. No tabs.
 - **Comments explain why**, not what. Good examples already in the code: the X11 note on `set_xwindow`, and the explanation of `rx(d)`.
-- **Design first:** the Figma design by @juxtopposed is the source of truth for colors, spacing, sizes and icons. Do not invent values; take them from the design and put them in `Theme.qml`.
+- **Design first:** the Figma design by @juxtopposed is the source of truth for colors, spacing, sizes and icons. Do not invent values; take them from the design and put them in `themes.py`.
 
 ## 2. Python
 
@@ -44,7 +44,7 @@ The split matters: if a QML file can see a name, it is `camelCase`. If only Pyth
 
 ### 2.4 Widgets and QML hosts
 
-- Every QML area is created with `make_quick(ctx_name, ctrl, qml, height)`. Do not build `QQuickWidget`s by hand elsewhere.
+- Every QML area is created with `make_quick(contexts, qml, height)`, where `contexts` maps the context property names to the Python objects (`{"win": ..., "menu": ..., "theme": ...}`). Do not build `QQuickWidget`s by hand elsewhere.
 - Use `QQuickWidget.SizeRootObjectToView` and a fixed height set from the matching `Theme` token.
 - Native video stays in a widget, never in QML (see `ARCHITECTURE.md`, section 6).
 
@@ -68,24 +68,34 @@ The split matters: if a QML file can see a name, it is `camelCase`. If only Pyth
 - Platform-specific embedding (`set_xwindow`) lives in one place (`Window.open_media`). If Windows or macOS support is added, extend that spot with a platform switch instead of scattering checks.
 - Do not set `QT_QPA_PLATFORM` in documentation examples without saying why (Wayland, XWayland). See the README, "Platform notes".
 
+### 2.8 Play history, drawer and YouTube Music
+
+- The play history lives in SQLite at `~/.local/share/vlc-ui/history.db`, never in the repository. `history_store.py` owns the schema, deduplication and the sync columns; do not read or write the database from QML or from `main.py` directly.
+- `HistoryStore.record()` compares only with the last song of the same station: the station API is polled, so the same song is reported many times. Do not add a time-based deduplication window.
+- `HistoryModel` is a `QAbstractListModel`; add a role and a `roleNames()` entry instead of exposing Python dicts to QML.
+- The history is shown in `HistoryPanel.qml`, a `QQuickWidget` in the canvas `QHBoxLayout` next to the video. Never use a QML `Popup` over the video: libVLC draws into a native X11 window. Animate `setFixedWidth()` in Python (`HistoryDrawer`), not `maximumWidth`.
+- Record the song at the end of `_on_now_playing`, after the bar and the cover panel were updated. A database error must not break the now-playing display.
+- `YtMusicSync` runs in a `QThreadPool` job with its own SQLite connection. Do not share the main-thread connection with it; report progress through Qt signals.
+- Menus opened from a `QQuickWidget` are native `QMenu`s built in `MenuController`. Do not use a QML `Popup` there: the bars have a fixed height and the popup would be clipped.
+
 ## 3. QML
 
 ### 3.1 Files and imports
 
-- Each visual area is one QML file named in `PascalCase` (`TopBar.qml`, `ControlBar.qml`).
-- Import only `QtQuick` (add other modules only when needed).
-- **Do not write `import Theme`.** `Theme.qml` is a singleton registered in `qmldir`, which sits next to the QML files and is found through the import path that `make_quick` adds. Adding the import causes `module "Theme" is not installed`.
-- New QML files that other files use by name must be listed in `qmldir`.
-- Root item of an area is a `Rectangle` with `id: root`, `color` from `Theme`, and `implicitHeight` from the matching `Theme` token.
+- Each visual area is one QML file named in `PascalCase` (`TopBar.qml`, `ControlBar.qml`, `HistoryPanel.qml`).
+- Import only `QtQuick` (add other modules only when needed; `HistoryPanel.qml` also imports `QtQuick.Controls` for the scroll bar).
+- Theme values come from the `theme` context property (`theme.chrome`, `theme.bg`, ...). There is no QML singleton or `qmldir`; each `QQuickWidget` receives the same `ThemeState` object from `make_quick` or `set_contexts`.
+- QML files are loaded directly by name from `make_quick` (or `HistoryDrawer`); no registration step is needed for a new file.
+- Root item of a bar is a `Rectangle` with `id: root`, `color` from `theme`, and `implicitHeight` from the matching `theme` token. `HistoryPanel.qml` is an `Item` because it is placed in the layout by Python.
 
 ### 3.2 Theme and design tokens
 
-- Colors, font family, font size, bar heights and radii come from `Theme`. No hard-coded hex colors or magic sizes in `TopBar.qml` or `ControlBar.qml`.
-- Python widgets get the same values from `THEME = load_theme(HERE / "Theme.qml")` (`theme.py`), for example `THEME["canvas"]` or `THEME["barHeight"]`. Do not copy a color or size into Python.
-- If the design needs a new value, add it to `Theme.qml` as `readonly property` with a descriptive name, then use it.
+- Colors, font family, font size, bar heights and radii come from the `theme` context property (`theme.chrome`, `theme.fontSize`, ...). No hard-coded hex colors or magic sizes in `TopBar.qml`, `ControlBar.qml` or `HistoryPanel.qml`.
+- Python widgets get the same values from `THEME_STATE.tokens` (`theme.py`), for example `THEME_STATE.tokens["canvas"]` or `THEME_STATE.tokens["barHeight"]`. Do not copy a color or size into Python.
+- If the design needs a new value, add it to `METRICS` or to every palette in `themes.py`, expose it as a property on `ThemeState` in `theme.py`, then use `theme.<name>` in QML.
 - Token names describe the role, not the value (`track`, `played`, `accent`), so a palette change does not rename anything.
 - Current tokens: `chrome`, `bg`, `canvas`, `track`, `played`, `accent`, `text`, `title`, `fontFamily`, `fontSize`, `topBarHeight`, `barHeight`, `radius`, `canvasRadius`, `canvasMargin`.
-- Text always sets `font.family: Theme.fontFamily` and `font.pixelSize: Theme.fontSize` (unless the design calls for another size, in which case add a token).
+- Text always sets `font.family: theme.fontFamily` and `font.pixelSize: theme.fontSize` (unless the design calls for another size, in which case add a token).
 
 ### 3.3 Positioning
 
@@ -100,7 +110,7 @@ The split matters: if a QML file can see a name, it is `camelCase`. If only Pyth
 - Use `HoverHandler`, `TapHandler` and `DragHandler` for simple interaction.
 - Use `MouseArea` only for press-and-drag sliders (seek bar, volume), where it needs `onPressed` plus `onPositionChanged` while `pressed`.
 - Clamp slider math to `0..1` before calling a controller, as the seek and volume handlers do.
-- QML calls controllers by their context name: `win.openMedia()`, `player.togglePlay()`. QML does not compute playback state; it displays what the controller reports.
+- QML calls controllers by their context name: `win.openMedia()`, `player.togglePlay()`, `player.toggleHistory()`, `menu.showThemeMenu()`, `historyModel.setStation(name)`. QML does not compute playback state; it displays what the controller reports.
 - Time is formatted with the shared `fmt(ms)` helper in `ControlBar.qml` (`HH:MM:SS`). Reuse it for any new time display.
 
 ### 3.5 Icons
@@ -120,11 +130,16 @@ The split matters: if a QML file can see a name, it is `camelCase`. If only Pyth
 ## 5. Adding things (checklists)
 
 **New UI element in an existing bar**
-1. Add the token(s) to `Theme.qml` if the design introduces new values.
+1. Add the token(s) to `themes.py` and expose them on `ThemeState` if the design introduces new values.
 2. Export the icon to `assets/icons/` using the naming above.
 3. Position it with the Figma coordinates; use `rx(d)` on the right side of the control bar.
 4. Reuse `Icon` for clickable icons.
 5. Wire it to a controller slot instead of putting logic in QML.
+
+**New theme flavor**
+1. Add the palette to `FLAVORS` in `themes.py` with the same token names.
+2. Keep the palette name in the `name` key; the theme menu reads it from `ThemeState.flavors`.
+3. Check the seek bar (`track`/`played`), the canvas (`canvas`) and the text contrast (`text`/`title`) in the new flavor.
 
 **New controller property or action**
 1. Add `@Property` (with a notify signal) or `@Slot` with types; `camelCase` name.

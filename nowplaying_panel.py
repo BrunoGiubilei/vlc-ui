@@ -22,6 +22,7 @@ class NowPlayingPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self._cover = None
         self._cover_url = ""
+        self._theme = theme
 
         color = QColor(theme["text"])
         dim = QColor(color)
@@ -54,9 +55,23 @@ class NowPlayingPanel(QWidget):
         label.setFont(font)
         label.setWordWrap(True)
         label.setAlignment(Qt.AlignCenter)
-        label.setStyleSheet(f"background: transparent; color: rgba({color.red()}, {color.green()}, "
-                            f"{color.blue()}, {color.alphaF():.2f})")
+        label.setStyleSheet(NowPlayingPanel._label_style(color))
         return label
+
+    @staticmethod
+    def _label_style(color):
+        return (f"background: transparent; color: rgba({color.red()}, {color.green()}, "
+                f"{color.blue()}, {color.alphaF():.2f})")
+
+    def set_theme(self, theme):
+        """Reapplies the text colors after a theme change."""
+        self._theme = theme
+        color = QColor(theme["text"])
+        dim = QColor(color)
+        dim.setAlphaF(0.7)
+        self.song_label.setStyleSheet(self._label_style(color))
+        self.artist_label.setStyleSheet(self._label_style(color))
+        self.album_label.setStyleSheet(self._label_style(dim))
 
     def set_info(self, info):
         """Shows the song described by `info` (see nowplaying.read_song); empty text hides the panel."""

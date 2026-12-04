@@ -3,21 +3,24 @@ import sys
 from pathlib import Path
 
 import vlc
-from PySide6.QtCore import QObject, Property, Signal, Slot, QTimer, QUrl, Qt, QRectF
-from PySide6.QtGui import QIcon, QKeySequence, QPainterPath, QRegion, QShortcut
+from PySide6.QtCore import (QObject, Property, Signal, Slot, QTimer, QUrl, Qt, QRectF,
+                            QVariantAnimation, QEasingCurve)
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPainterPath, QRegion, QShortcut
 from PySide6.QtQuickWidgets import QQuickWidget
-from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QFrame,
+from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QFrame,
                                QFileDialog, QInputDialog, QLineEdit, QMenu,
                                QMessageBox, QSystemTrayIcon)
 
+from history_model import HistoryModel
+from history_store import HistoryStore
+from menus import MenuController
 from nowplaying import NowPlayingSource, find_source, load_sources
+from ytmusic_sync import YtMusicSync
 from mpris import EMPTY_STATE, MprisService, cache_cover
 from nowplaying_panel import NowPlayingPanel
-from theme import load_theme
+from theme import ThemeState
 
 HERE = Path(__file__).parent
-# Colors, font and sizes come from Theme.qml, so Python and QML always agree
-THEME = load_theme(HERE / "Theme.qml")
 
 STREAM_SCHEMES = {"http", "https", "rtsp", "rtmp", "mms", "mmsh", "udp", "rtp", "ftp"}
 
@@ -40,6 +43,7 @@ def normalize_stream_url(text):
 
 class PlayerController(QObject):
     tick = Signal()
+    historyRequested = Signal()
 
     def __init__(self, mp):
         super().__init__()
@@ -134,6 +138,11 @@ class PlayerController(QObject):
     @Slot(int)
     def setVolume(self, v):
         self.mp.audio_set_volume(v)
+
+    @Slot()
+    def toggleHistory(self):
+        # The history drawer lives in the main window; it listens to this signal
+        self.historyRequested.emit()
 
 
 class WindowController(QObject):
@@ -236,14 +245,66 @@ class TrayIcon(QSystemTrayIcon):
             self.window.player_ctrl.togglePlay()
 
 
-def make_quick(ctx_name, ctrl, qml, height):
+def set_contexts(widget, contexts):
+    for name, obj in contexts.items():
+        widget.rootContext().setContextProperty(name, obj)
+
+
+def make_quick(contexts, qml, height):
     w = QQuickWidget()
     w.setResizeMode(QQuickWidget.SizeRootObjectToView)
-    w.engine().addImportPath(str(HERE))
-    w.rootContext().setContextProperty(ctx_name, ctrl)
+    set_contexts(w, contexts)
     w.setSource(QUrl.fromLocalFile(str(HERE / qml)))
     w.setFixedHeight(height)
     return w
+
+
+class HistoryDrawer(QQuickWidget):
+    """Side drawer with the play history. It sits next to the video (not over it),
+    because the libVLC video is a native X11 window and cannot be overlapped safely."""
+
+    WIDTH = 340
+
+    def __init__(self, history_model, yt_sync, theme_state):
+        super().__init__()
+        self.setResizeMode(QQuickWidget.SizeRootObjectToView)
+        # The corners around the rounded panel show the window color
+        self.setClearColor(QColor(theme_state.tokens["chrome"]))
+        set_contexts(self, {
+            "historyModel": history_model,
+            "ytSync": yt_sync,
+            "theme": theme_state,
+        })
+        self.setSource(QUrl.fromLocalFile(str(HERE / "HistoryPanel.qml")))
+        if self.status() != QQuickWidget.Ready:
+            for err in self.errors():
+                print("HistoryPanel.qml:", err.toString(), file=sys.stderr)
+        self.setFixedWidth(0)
+        self.setVisible(False)
+        self._open = False
+        # Animates a fixed width: changing only maximumWidth does not make the layout
+        # recalculate, and the drawer would stay at width 0
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(180)
+        self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._anim.valueChanged.connect(lambda v: self.setFixedWidth(int(v)))
+        self._anim.finished.connect(self._on_finished)
+
+    def toggle(self):
+        self._open = not self._open
+        if self._open:
+            self.setVisible(True)
+        self._anim.stop()
+        self._anim.setStartValue(self.width() if self.isVisible() else 0)
+        self._anim.setEndValue(self.WIDTH if self._open else 0)
+        self._anim.start()
+
+    def _on_finished(self):
+        if not self._open:
+            self.setVisible(False)
+
+    def set_theme(self, tokens):
+        self.setClearColor(QColor(tokens["chrome"]))
 
 
 class Window(QWidget):
@@ -268,15 +329,35 @@ class Window(QWidget):
 
         self.player_ctrl = PlayerController(self.mp)
         self.win_ctrl = WindowController(self)
+        self.menu_ctrl = MenuController(self, THEME_STATE)
 
-        self.top = make_quick("win", self.win_ctrl, "TopBar.qml", THEME["topBarHeight"])
-        self.bar = make_quick("player", self.player_ctrl, "ControlBar.qml", THEME["barHeight"])
+        self.top = make_quick(
+            {"win": self.win_ctrl, "menu": self.menu_ctrl, "theme": THEME_STATE},
+            "TopBar.qml",
+            THEME["topBarHeight"],
+        )
+        self.bar = make_quick(
+            {"player": self.player_ctrl, "theme": THEME_STATE},
+            "ControlBar.qml",
+            THEME["barHeight"],
+        )
+
+        # Play history (SQLite) in a side drawer, opened from the control bar
+        self.history = HistoryStore()
+        self.history_model = HistoryModel(self.history, self)
+        self.yt_sync = YtMusicSync(self)
+        self.drawer = HistoryDrawer(self.history_model, self.yt_sync, THEME_STATE)
+        self.yt_sync.schedule(5000)  # sends songs left pending from previous runs
+        self.player_ctrl.historyRequested.connect(self.drawer.toggle)
+        THEME_STATE.changed.connect(self.apply_theme)
 
         # Canvas area: 10px side margins and 1px gap below the top bar (from the design)
         canvas = QWidget()
-        cl = QVBoxLayout(canvas)
+        cl = QHBoxLayout(canvas)
         cl.setContentsMargins(THEME["canvasMargin"], 1, THEME["canvasMargin"], 0)
-        cl.addWidget(self.video)
+        cl.setSpacing(0)  # the gap to the drawer is drawn inside HistoryPanel.qml
+        cl.addWidget(self.video, 1)
+        cl.addWidget(self.drawer)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -293,6 +374,7 @@ class Window(QWidget):
         self._quitting = False
         self.sources = load_sources(HERE / "nowplaying.json")
         self._now_source = None
+        self._station = ""  # station name used to group the play history
         self._tray_notified = False
         self._song_info = None
         self._tray_tip = "VLC UI"
@@ -346,7 +428,16 @@ class Window(QWidget):
         self.mpris.stop()
         self._stop_now_playing()
         self.mp.stop()
+        self.yt_sync.stop()
+        self.history.close()
         QApplication.quit()
+
+    def apply_theme(self):
+        tokens = THEME_STATE.tokens
+        self.setStyleSheet("#root { background: %s; }" % tokens["chrome"])
+        self.video.setStyleSheet("background:" + tokens["canvas"])
+        self.panel.set_theme(tokens)
+        self.drawer.set_theme(tokens)
 
     def open_media(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -413,16 +504,43 @@ class Window(QWidget):
         config = find_source(url, self.sources)
         if config is None:
             return
+        self._station = self._station_name(config, url)
         source = NowPlayingSource(config)
         source.updated.connect(lambda info, s=source: self._on_now_playing(s, info))
         source.cover_loaded.connect(lambda result, s=source: self._on_cover(s, result))
         self._now_source = source
         source.start()
 
+    @staticmethod
+    def _station_name(config, url):
+        # Friendly name from nowplaying.json ("name"), or the host of the stream URL
+        name = config.get("name") if isinstance(config, dict) else getattr(config, "name", "")
+        return name or QUrl(url).host()
+
+    def _record_song(self, info):
+        # Saves the song in the history (a repeated report of the same song is ignored)
+        title = info.get("song") or info.get("text") or ""
+        if not title or not self._station:
+            return
+        row_id, created = self.history.record(
+            station=self._station,
+            artist=info.get("artist", ""),
+            title=title,
+            album=info.get("album", ""),
+            year=info.get("year", ""),
+            cover_url=info.get("cover", "") or "",
+        )
+        self.history_model.set_current(row_id)
+        if created:
+            self.history_model.reload()
+            self.yt_sync.schedule()
+
     def _stop_now_playing(self):
         if self._now_source is not None:
             self._now_source.stop()
             self._now_source = None
+        self._station = ""
+        self.history_model.set_current(None)
         self._song_info = None
         self._art_url = ""
         self.panel.clear()
@@ -436,6 +554,7 @@ class Window(QWidget):
         self._song_info = info
         self.player_ctrl.set_now_playing(info["text"])
         self.panel.set_info(info)
+        self._record_song(info)
 
     def _on_cover(self, source, result):
         if source is not self._now_source:
@@ -571,8 +690,16 @@ if sys.platform.startswith("linux"):
     os.environ.setdefault("QT_QPA_PLATFORM", "xcb")
 
 app = QApplication(sys.argv)
+app.setApplicationName("vlc-ui")
+app.setApplicationDisplayName("VLC UI")
+app.setOrganizationName("vlc-ui")
+app.setDesktopFileName("vlc-ui")
 # The window can be hidden in the tray; dialogs closing must not quit the app
 app.setQuitOnLastWindowClosed(False)
+
+THEME_STATE = ThemeState()
+THEME = THEME_STATE.tokens
+
 w = Window()
 w.show()
 args = app.arguments()[1:]

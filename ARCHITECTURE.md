@@ -42,6 +42,7 @@ classDiagram
 
     class PlayerController {
         +tick : Signal
+        +historyRequested : Signal
         -mp : vlc.MediaPlayer
         -_stream : bool
         +position : float
@@ -58,6 +59,7 @@ classDiagram
         +togglePlay()
         +seek(pos float)
         +setVolume(v int)
+        +toggleHistory()
     }
 
     class WindowController {
@@ -73,6 +75,59 @@ classDiagram
         +closeWindow()
         +openMedia()
         +openUrl()
+    }
+
+    class ThemeState {
+        +changed : Signal
+        +flavor : str
+        +tokens : dict
+        +flavors : list
+        +setFlavor(flavor str)
+    }
+
+    class HistoryStore {
+        +last(station str)
+        +record(station str, artist str, title str, album str, year str, cover_url str)
+        +recent(station str, limit int)
+        +stations()
+        +pending(limit int)
+        +mark(row_id int, status int, video_id str)
+        +sync_counts()
+        +close()
+    }
+
+    class HistoryModel {
+        +playId : int
+        +title : str
+        +artist : str
+        +album : str
+        +coverUrl : str
+        +time : str
+        +day : str
+        +station : str
+        +stations : list
+        +currentId : int
+        +setStation(name str)
+        +reload()
+        +set_current(row_id)
+    }
+
+    class HistoryDrawer {
+        +WIDTH : int
+        +toggle()
+        +set_theme(tokens dict)
+    }
+
+    class YtMusicSync {
+        +statusChanged : Signal
+        +status : str
+        +available()
+        +schedule(delay_ms int)
+        +stop()
+    }
+
+    class MenuController {
+        +showThemeMenu()
     }
 
     class TrayIcon {
@@ -118,6 +173,11 @@ classDiagram
         +video : RoundedFrame
         +player_ctrl : PlayerController
         +win_ctrl : WindowController
+        +history : HistoryStore
+        +history_model : HistoryModel
+        +yt_sync : YtMusicSync
+        +drawer : HistoryDrawer
+        +menu_ctrl : MenuController
         +top : QQuickWidget
         +bar : QQuickWidget
         +open_media()
@@ -130,6 +190,7 @@ classDiagram
         +panel : NowPlayingPanel
         +mpris : MprisService
         +on_tick()
+        +apply_theme()
         +mpris_state(title str)
         +sync_mpris(title str)
         -_on_mpris_command(name, argument)
@@ -137,7 +198,10 @@ classDiagram
         +sources : list
         -_song_info : dict
         -_now_source : NowPlayingSource
+        -_station : str
         -_start_now_playing(url str)
+        -_station_name(config, url)
+        -_record_song(info dict)
         -_stop_now_playing()
         -_on_now_playing(source, info dict)
         -_on_cover(source, result dict)
@@ -154,11 +218,31 @@ classDiagram
     QObject <|-- MprisService
     QObject <|-- PlayerController
     QObject <|-- WindowController
+    QObject <|-- ThemeState
+    QObject <|-- HistoryModel
+    QObject <|-- YtMusicSync
+    QObject <|-- MenuController
     QFrame <|-- RoundedFrame
+    QQuickWidget <|-- HistoryDrawer
     QWidget <|-- Window
 
     Window "1" *-- "1" PlayerController : creates
     Window "1" *-- "1" WindowController : creates
+    Window "1" *-- "1" HistoryStore : history
+    Window "1" *-- "1" HistoryModel : history_model
+    Window "1" *-- "1" YtMusicSync : yt_sync
+    Window "1" *-- "1" HistoryDrawer : drawer
+    Window "1" *-- "1" MenuController : menu_ctrl
+    Window --> ThemeState : theme_state
+    MenuController --> ThemeState : reads flavors / sets flavor
+    HistoryModel --> HistoryStore : reads plays / stations
+    HistoryDrawer --> HistoryModel : historyModel
+    HistoryDrawer --> YtMusicSync : ytSync
+    Window ..> HistoryStore : record(song)
+    Window ..> HistoryModel : reload() / set_current()
+    Window ..> HistoryDrawer : toggle() on historyRequested
+    Window ..> YtMusicSync : schedule()
+    Window ..> ThemeState : apply_theme() on changed
     Window "1" *-- "1" RoundedFrame : video
     Window "1" *-- "1" TrayIcon : tray
     Window "1" *-- "1" MprisService : mpris
@@ -184,9 +268,14 @@ Module-level pieces that are not classes:
 | `STREAM_SCHEMES` | URL schemes accepted for network streams |
 | `normalize_stream_url(text)` | Validates user text and returns a playable URL (adds `http://` when there is no scheme), or `None` |
 | `load_sources(path)`, `find_source(url, sources)`, `read_song(config)` (`nowplaying.py`) | Read `nowplaying.json`, pick the entry whose `match` is in the stream URL, and fetch "Artist - Song" from the endpoint |
-| `load_theme(path)` (`theme.py`) | Reads the tokens of `Theme.qml` (colors, font, sizes) so Python widgets and QML share one source; `THEME` in `main.py` holds the result |
+| `FLAVORS`, `METRICS`, `mix()`, `tokens_for()` (`themes.py`) | Palettes (default + four Catppuccin flavors), shared font/size values and the helper that builds the full token dict |
+| `ThemeState` (`theme.py`) | QObject that exposes the current palette to QML (context property `theme`) and Python widgets, and saves the chosen flavor with `QSettings` |
+| `HistoryStore` (`history_store.py`) | SQLite storage of the radio songs (`~/.local/share/vlc-ui/history.db`), station list, deduplication and the YouTube Music sync columns |
+| `HistoryModel` (`history_model.py`) | `QAbstractListModel` that exposes the plays and the station list to the drawer, with day and time labels in local time |
+| `YtMusicSync` (`ytmusic_sync.py`) | Background sync of pending songs to private per-station YouTube Music playlists (optional, needs `ytmusicapi` and the browser headers file) |
+| `MenuController` (`menus.py`) | Builds the native `QMenu` for the theme selector, styled with the current tokens |
 | `cache_cover(data, key)`, `build_metadata(state)` (`mpris.py`) | Save the cover as a file for the shell to load (only the current one is kept) and build the MPRIS Metadata dictionary |
-| `make_quick(ctx_name, ctrl, qml, height)` | Builds a `QQuickWidget`, adds `HERE` to the import path (so `qmldir` and `Theme` resolve), exposes `ctrl` to QML under `ctx_name`, loads the QML file and fixes the height |
+| `set_contexts(widget, contexts)`, `make_quick(contexts, qml, height)` | Expose each object in `contexts` to QML under its key, and build a `QQuickWidget` with the QML file and a fixed height |
 | bottom of `main.py` | Creates `QApplication`, shows `Window`, runs the event loop |
 
 ### Responsibilities
@@ -195,6 +284,12 @@ Module-level pieces that are not classes:
 |-------|------|-------------|
 | `PlayerController` | Read access to playback state, including stream state (`live`, `statusText`, `title`); playback commands (play/pause, seek, volume); knows whether the media is a stream (`set_stream`) | Open files, touch widgets, know about windows |
 | `WindowController` | Window actions (move, minimize, maximize, fullscreen, close), the folder name shown in the top bar, forwarding `openMedia()` | Talk to libVLC directly |
+| `ThemeState` | Current palette and the list of flavors; applies a flavor and saves it in `QSettings` | Touch widgets (QML bindings and `Window.apply_theme` react to `changed`) |
+| `HistoryStore` | SQLite database of the radio songs and the YouTube Music sync state; ignores a repeated report of the last song of the same station | Download anything, decide when a song starts, or touch widgets |
+| `HistoryModel` | The rows shown in the drawer (newest first), the station list and the id of the song playing now | Store data or build menus |
+| `HistoryDrawer` | The QML panel and its width animation; sits next to the video because the native video window cannot be overlapped | Read the database or decide what to record |
+| `YtMusicSync` | The background sync job, the status text shown in the drawer header and the debounce timer | Search for songs in the main thread or block the UI |
+| `MenuController` | The native theme menu, positioned at the cursor and styled with the current tokens | Own the theme |
 | `TrayIcon` | System tray icon and its menu; routes tray actions to `Window` and `PlayerController` | Decide whether the app quits (that is `Window.closeEvent` / `quit_app`) |
 | `NowPlayingSource` | One background thread that polls a station's JSON endpoint, emits `updated(info)` when the song changes and `cover_loaded` with the image bytes (downloaded once per album) | Touch widgets or the player (the `Window` connects it) |
 | `MprisService` | Publishes the player on the session bus (`org.mpris.MediaPlayer2.vlc_ui`) from its own thread; keeps the last state it was given and answers D-Bus reads from it; announces changes with PropertiesChanged | Touch the player or widgets: commands go out as the `command` signal |
@@ -207,24 +302,24 @@ Module-level pieces that are not classes:
 ```mermaid
 flowchart LR
     subgraph QML
-        Theme["Theme.qml<br/>(singleton, design tokens)"]
-        QD["qmldir"]
         TopBar["TopBar.qml"]
         ControlBar["ControlBar.qml"]
+        HistoryPanel["HistoryPanel.qml"]
         Icons["assets/icons/*.svg"]
     end
-    QD -. registers .-> Theme
-    TopBar --> Theme
-    ControlBar --> Theme
+    ThemeState["theme<br/>(ThemeState context property)"]
+    TopBar --> ThemeState
+    ControlBar --> ThemeState
+    HistoryPanel --> ThemeState
     TopBar --> Icons
     ControlBar --> Icons
 ```
 
 | File | Context property it uses | Notes |
 |------|--------------------------|-------|
-| `Theme.qml` | none | `pragma Singleton`. Colors, font, sizes. Registered in `qmldir`, so other files use `Theme.x` **without** `import Theme` |
-| `TopBar.qml` | `win` (`WindowController`) | Window drag, double-click to maximize, folder button, window buttons |
-| `ControlBar.qml` | `player` (`PlayerController`) | Prev / play-pause / next, seek bar, times, volume wedge, right-hand icons. For streams the seek bar shows the connection status or station / now playing, the total time becomes `LIVE`, and seeking is disabled |
+| `TopBar.qml` | `win` (`WindowController`), `menu` (`MenuController`), `theme` (`ThemeState`) | Window drag, double-click to maximize, folder button, window buttons, theme selector on the three-dot icon |
+| `ControlBar.qml` | `player` (`PlayerController`), `theme` (`ThemeState`) | Prev / play-pause / next, seek bar, times, volume wedge, right-hand icons, history drawer on the list icon. For streams the seek bar shows the connection status or station / now playing, the total time becomes `LIVE`, and seeking is disabled |
+| `HistoryPanel.qml` | `historyModel` (`HistoryModel`), `ytSync` (`YtMusicSync`), `theme` (`ThemeState`) | History drawer: day sections, station filter chips, cover, title/artist, time, current song in the accent color, empty state and the YouTube Music status |
 
 ## 4. Data flow
 
@@ -418,14 +513,78 @@ sequenceDiagram
     WC->>W: showMaximized / showNormal / showMinimized / showFullScreen / close
 ```
 
-## 5. Window layout
+### 4.7 Theme switching
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant TB as TopBar.qml
+    participant MC as MenuController
+    participant TS as ThemeState
+    participant W as Window
+    participant QML as TopBar / ControlBar
+    participant N as NowPlayingPanel
+
+    U->>TB: click three-dot icon
+    TB->>MC: menu.showThemeMenu()
+    MC->>U: native QMenu (Default + 4 Catppuccin flavors)
+    U->>MC: pick a flavor
+    MC->>TS: setFlavor(id)
+    TS->>TS: load tokens, save QSettings
+    TS-->>W: changed
+    TS-->>QML: theme.* bindings update
+    W->>W: apply_theme(): window, video frame
+    W->>N: set_theme(tokens)
+```
+
+`ThemeState` is passed to both `QQuickWidget`s as the `theme` context property. QML reads `theme.chrome`, `theme.bg`, and so on; because the properties have a notify signal, every binding updates when the flavor changes. Python widgets are updated by `Window.apply_theme`, which listens to the same `changed` signal.
+
+### 4.8 Play history and YouTube Music
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant CB as ControlBar.qml
+    participant PC as PlayerController
+    participant D as HistoryDrawer
+    participant W as Window
+    participant S as HistoryStore
+    participant M as HistoryModel
+    participant Y as YtMusicSync
+    participant DB as history.db
+
+    U->>CB: click list icon
+    CB->>PC: player.toggleHistory()
+    PC-->>D: historyRequested
+    D->>D: animate width 0 -> 340
+    U->>W: radio reports a new song
+    W->>S: record(station, artist, title, album, year, cover)
+    S->>DB: INSERT (skipped if same as the last song of the station)
+    S-->>W: (row_id, created)
+    W->>M: set_current(row_id)
+    alt created
+        W->>M: reload()
+        W->>Y: schedule()
+        Y->>DB: sync pending rows in the background
+        Y-->>D: status text
+    end
+    M-->>D: rows + stations (newest first)
+```
+
+`HistoryStore` opens `~/.local/share/vlc-ui/history.db` (SQLite) and creates the `plays`, `yt_playlists` and `yt_matches` tables, migrating older databases. `record()` compares only with the last song of the same station, because the station API is polled and repeats the same song. `HistoryModel` exposes the rows (newest first, limit 300), the station list and the `currentId` of the song playing now; `HistoryPanel.qml` groups the rows by day and filters by station.
+
+`Window._record_song` is called at the end of `_on_now_playing`, after the control bar and the cover panel were updated, so a database error cannot break the now-playing display. The station name comes from the `"name"` field in `nowplaying.json`, falling back to the stream host.
+
+`YtMusicSync` only runs when `~/.config/vlc-ui/ytmusic_browser.json` exists. It searches each pending song with `ytmusicapi`, creates one private playlist per station, avoids duplicates with the database and updates the header status (`synced`, `not found`, `pending`). It runs in a `QThreadPool` job with its own SQLite connection; no audio is downloaded.
+
 
 | Area | Widget | Height | Margins |
 |------|--------|--------|---------|
-| Top bar | `QQuickWidget` (`TopBar.qml`) | 40 px (`Theme.topBarHeight`) | none |
-| Canvas | `QWidget` with a `QVBoxLayout` | stretch (1) | 10 px left/right, 1 px top, 0 bottom |
-| Video | `RoundedFrame` (radius 9, `Theme.canvasRadius`) | fills the canvas | none |
-| Control bar | `QQuickWidget` (`ControlBar.qml`) | 54 px (`Theme.barHeight`) | none |
+| Top bar | `QQuickWidget` (`TopBar.qml`) | 40 px (`theme.topBarHeight`) | none |
+| Canvas | `QWidget` with a `QHBoxLayout` | stretch (1) | 10 px left/right, 1 px top, 0 bottom |
+| Video | `RoundedFrame` (radius 9, `theme.canvasRadius`) | fills the canvas (stretch 1) | none |
+| History drawer | `HistoryDrawer` (`HistoryPanel.qml`) | fills the canvas | width 0 (closed) or 340 px (open); the gap is drawn inside the QML |
+| Control bar | `QQuickWidget` (`ControlBar.qml`) | 54 px (`theme.barHeight`) | none |
 
 The window is frameless (`Qt.FramelessWindowHint`) and starts at 1100 x 640. Resizing from the edges is not implemented yet.
 
@@ -433,10 +592,13 @@ The window is frameless (`Qt.FramelessWindowHint`) and starts at 1100 x 640. Res
 
 - **Video is a native widget.** libVLC draws into the X11 window id of `RoundedFrame` (`set_xwindow`). QML items cannot be drawn on top of a native window reliably, so controls are placed *below* the video, in separate `QQuickWidget`s.
 - **X11 only for embedding.** On Wayland the app must run through XWayland (`QT_QPA_PLATFORM=xcb`), otherwise libVLC opens its own window.
-- **Controllers are the only bridge.** QML talks to Python only through the context properties `win` and `player`. QML never reaches into libVLC, and controllers never touch QML items.
+- **Controllers are the only bridge.** QML talks to Python only through the context properties (`win`, `player`, `menu`, `theme`, `historyModel`, `ytSync`). QML never reaches into libVLC, and controllers never touch QML items.
 - **One signal for polled state.** `tick` drives every playback property. If a property needs its own timing, give it its own signal.
 - **Design coordinates come from Figma.** `ControlBar.qml` positions the right-hand side from the window edge with `rx(d)`, based on the original 1920 px frame.
-- **Theme is a singleton.** All colors, sizes and fonts come from `Theme.qml`.
+- **Theme is a shared context property.** All colors, sizes and fonts come from `ThemeState` (`theme.py` + `themes.py`), exposed to QML as `theme`. A QML singleton would be instantiated once per `QQuickWidget` engine, so the context property is the only way to keep both bars in sync.
+- **Menus are native `QMenu`s.** The bars are fixed-height `QQuickWidget`s, so a QML popup would be clipped by the widget. `MenuController` styles the theme menu with the current tokens instead.
+- **The history drawer sits next to the video.** The libVLC video is a native X11 window and cannot be safely overlapped, so `HistoryPanel.qml` is a `QQuickWidget` in the same `QHBoxLayout`, not a QML popup over the video.
+- **Play history is SQLite, not JSON.** `history_store.py` uses one database per user (`~/.local/share/vlc-ui/history.db`); the UI never parses the file. The sync job opens its own connection because it runs outside the Qt main thread.
 
 ## 7. Planned structure (not implemented)
 

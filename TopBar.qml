@@ -2,8 +2,8 @@ import QtQuick
 
 Rectangle {
     id: root
-    color: Theme.chrome
-    implicitHeight: Theme.topBarHeight
+    color: theme.chrome
+    implicitHeight: theme.topBarHeight
 
     component Icon: Image {
         id: ic
@@ -22,7 +22,7 @@ Rectangle {
 
     // left side (exact coordinates from the Figma design)
     Icon { x: 6;   y: 6; source: "assets/icons/vlc_icon.svg" }
-    Icon { x: 51;  y: 6; source: "assets/icons/more_options.svg" }
+    Icon { x: 51;  y: 6; source: "assets/icons/more_options.svg"; onClicked: menu.showThemeMenu() }
     Icon { x: 89;  y: 6; source: "assets/icons/leftsidebar_menu_button.svg" }
     Image { x: 117; y: 8; source: "assets/icons/separator_menu.svg" }
     Icon { x: 143; y: 8; source: "assets/icons/folder_button.svg"; onClicked: win.openMedia() }
@@ -31,9 +31,9 @@ Rectangle {
         x: 173
         anchors.verticalCenter: parent.verticalCenter
         text: win.folder
-        color: Theme.title
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSize
+        color: theme.title
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSize
         HoverHandler { cursorShape: Qt.PointingHandCursor }
         TapHandler { onTapped: win.openMedia() }
     }
@@ -42,9 +42,9 @@ Rectangle {
     Text {
         anchors.centerIn: parent
         text: "VLC Media Player"
-        color: Theme.title
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSize
+        color: theme.title
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSize
     }
 
     // right side: four 24px icons, 12px apart, 12px from the edge

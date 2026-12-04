@@ -4,7 +4,7 @@ A from-scratch redesign of the VLC media player interface, built with **Python**
 
 The playback engine is VLC's own [libVLC](https://www.videolan.org/vlc/libvlc.html), accessed through the [python-vlc](https://github.com/oaubert/python-vlc) bindings. Everything you see on screen is a new interface, written in QML and based on a community design made in Figma.
 
-> **Status:** work in progress. The top bar, the control bar and basic playback work. Playlist, sidebar and menus are not implemented yet (see [Roadmap](#roadmap)).
+> **Status:** work in progress. The top bar, the control bar, basic playback, the theme selector and the play-history drawer work. Playlist, sidebar and the other menus are not implemented yet (see [Roadmap](#roadmap)).
 
 ## Demo
 
@@ -42,6 +42,9 @@ This project was created with the help of **Claude** (by Anthropic) and was **en
 - Show the song that is playing on a radio: from the stream's own metadata, or from the station's web API for stations that do not publish it in the stream (configured in `nowplaying.json`; Antena 1 is included). When the station provides it, the empty video area shows the album cover, song, artist and album, and a desktop notification announces each new song while the window is hidden in the tray
 - Tell the desktop what is playing through **MPRIS** (Linux): status bars such as waybar, `playerctl`, media keys and lock screens show the song, artist, album and cover, and can play, pause and seek
 - Keep playing in the background from the **system tray**: closing the window hides it, and the tray icon brings it back
+- **Theme selector** in the top bar: the original design plus the four Catppuccin flavors (Latte, Frappé, Macchiato and Mocha), applied instantly and remembered between runs
+- **Play history drawer** next to the video, opened from the list button in the control bar: songs played on each radio, grouped by day, with covers, a station filter and the current song highlighted. Saved in SQLite at `~/.local/share/vlc-ui/history.db`
+- Optional **YouTube Music sync**: new radio songs are added to private per-station playlists with `ytmusicapi` (only playlist entries; nothing is downloaded)
 - Play / pause, seek bar with played-time fill and handle, current and total time
 - Volume control with the gradient wedge from the design
 - Rounded video canvas, colors and spacing taken from the Figma frame
@@ -66,7 +69,7 @@ Windows and macOS instructions are at the end of this document and are **unteste
 
 - Python 3.10 or newer
 - [VLC](https://www.videolan.org/vlc/) installed on the system (the Python package only calls the installed libVLC library)
-- Python packages: `PySide6` and `python-vlc`; on Linux also `dbus-fast` (optional, only for MPRIS)
+- Python packages: `PySide6` and `python-vlc`; on Linux also `dbus-fast` (optional, only for MPRIS) and `ytmusicapi` (optional, only for the YouTube Music sync)
 - [Inter](https://rsms.me/inter/) font (optional, used by the design; Qt falls back to another font if it is missing)
 
 ### Ubuntu / Debian
@@ -124,11 +127,15 @@ To leave the virtual environment, run `deactivate`.
 vlc-ui
 ```
 
-The script creates a `~/.local/bin/vlc-ui` symlink and a `~/.local/share/applications/vlc-ui.desktop` entry. Run it again if you move the project folder, and use `./install-desktop.sh --uninstall` to remove both.
+The script creates a `~/.local/bin/vlc-ui` symlink, a `~/.local/share/applications/vlc-ui.desktop` entry and the icon under `~/.local/share/icons/hicolor/scalable/apps/vlc-ui.svg`. The `.desktop` entry uses `StartupWMClass=vlc-ui`, so panels such as Cinnamon's `grouped-window-list` associate the running window with the launcher and show the icon. Run it again if you move the project folder, and use `./install-desktop.sh --uninstall` to remove all three.
+
+If an already-open panel keeps the old icon, restart Cinnamon (or log out and back in) so it reloads the application cache.
 
 ## Usage
 
 - Click the **folder icon** (or the folder label) in the top bar to open a media file.
+- Click the **three-dot icon** in the top bar to pick a theme: the original design or one of the four Catppuccin flavors. The choice is applied immediately and saved for the next run.
+- Click the **list icon** at the right end of the control bar to open the **history drawer** next to the video. It groups the radio songs by day, has a filter per station and highlights the song that is playing now. The data is stored in `~/.local/share/vlc-ui/history.db`.
 - Press **Ctrl+N** to open a network stream: paste a URL such as `https://example.com/radio.mp3`. A URL without a scheme is treated as `http://`. Supported schemes: http, https, rtsp, rtmp, mms, mmsh, udp, rtp, ftp.
 - You can also pass a URL or a file on the command line: `python main.py https://example.com/radio.mp3`.
 - **Closing the window** (the close button or Alt+F4) hides it in the system tray and playback continues. Left click on the tray icon shows or hides the window, middle click plays or pauses, and the right click menu has Show/Hide, Play/Pause, Open network stream and **Quit**. Use Quit to exit the player.
@@ -166,6 +173,31 @@ The tray icon tooltip always shows what is playing. The notification for each ne
 
 To add a station, open its web player in the browser, open the developer tools (F12), go to Network, filter by Fetch/XHR and look for the request that returns the current song. Run `python tools/icy_probe.py STREAM_URL` first to check whether the stream already carries the title. These endpoints are not public APIs, so they can change without notice.
 
+### Play history and YouTube Music
+
+Every song reported by a station with a source in `nowplaying.json` is saved in `~/.local/share/vlc-ui/history.db` (SQLite). The list button at the right end of the control bar opens the history drawer next to the video: songs are grouped by day, the station filter chips come from the history itself, and the song playing now is highlighted in the accent color. A repeated report of the same song is ignored, so polling the station API does not create duplicates.
+
+The history can also be mirrored to **private YouTube Music playlists**, one per station. This is optional and only creates playlist entries; no audio is downloaded. Install the extra package in the same virtual environment:
+
+```bash
+pip install ytmusicapi
+```
+
+Authenticate once with the **test account** (not your main account):
+
+1. Log in at `music.youtube.com` in Firefox.
+2. Open the developer tools (F12) → Network → filter `/browse` → reload the page → open a **POST** request with status **200** → right click → *Copy Value → Copy Request Headers*. The copied text must contain a `Cookie:` line.
+3. With the virtual environment active, run `ytmusicapi browser`, paste the headers, press Enter and then Ctrl+D. It creates a `browser.json` file.
+4. Move it and protect it:
+
+```bash
+mkdir -p ~/.config/vlc-ui
+mv browser.json ~/.config/vlc-ui/ytmusic_browser.json
+chmod 600 ~/.config/vlc-ui/ytmusic_browser.json
+```
+
+The drawer header shows the sync state (`YT Music: 12 synced`, `not set up`, `not found` or `error (see terminal)`). The file gives access to the account, so never commit it or paste it in a public place. If the cookie expires, repeat steps 2–4. Without the file the player works normally and the header just says `YT Music: not set up`.
+
 ### Desktop integration (MPRIS)
 
 On Linux the player publishes itself on the session bus as `org.mpris.MediaPlayer2.vlc_ui` (it needs the optional `dbus-fast` package). Anything that understands MPRIS can then show and control it:
@@ -202,16 +234,20 @@ vlc-ui/
 ├── nowplaying.py    # Song titles and covers from a station's own web API
 ├── nowplaying_panel.py  # Cover, song and album shown in the empty video area
 ├── mpris.py         # MPRIS (D-Bus) service: status bars, playerctl and media keys
-├── theme.py         # Reads the design tokens from Theme.qml for the Python widgets
+├── theme.py         # ThemeState shared by Python widgets and QML (saves the chosen flavor)
+├── themes.py        # Original palette plus the four Catppuccin flavors
+├── history_store.py # SQLite play history (~/.local/share/vlc-ui/history.db)
+├── history_model.py # HistoryModel: plays and station list exposed to the drawer
+├── ytmusic_sync.py  # Optional sync of the history to private YouTube Music playlists
+├── menus.py         # Native theme selector menu
 ├── nowplaying.json  # Stations that need it (stream match, endpoint, JSON fields)
 ├── vlc-ui           # Launcher script (uses .venv, works from any folder)
-├── install-desktop.sh  # Installs the launcher and the application menu entry
+├── install-desktop.sh  # Installs the launcher, menu entry and icon
 ├── tools/
 │   └── icy_probe.py # Shows what a radio stream publishes as "now playing"
-├── Theme.qml        # Design tokens (colors, sizes, font), registered as a singleton
-├── qmldir           # Exposes Theme.qml to the other QML files
 ├── TopBar.qml       # Custom title bar
 ├── ControlBar.qml   # Playback controls
+├── HistoryPanel.qml # History drawer: day groups, station chips, covers
 ├── assets/
 │   └── icons/       # SVG icons exported from the Figma design
 └── docs/            # Screenshots used in this README
@@ -222,7 +258,8 @@ vlc-ui/
 - The video is rendered by libVLC into a native `QFrame` (`set_xwindow`).
 - The top bar and the control bar are `QQuickWidget`s that load QML files.
 - `PlayerController` exposes the playback state (position, time, length, volume, playing, and for streams `live`, `statusText` and `title`) to QML and receives actions such as play/pause, seek and volume.
-- `NowPlayingSource` (in `nowplaying.py`) polls a station's web API in a background thread and hands the song to `PlayerController`, which shows it instead of the stream metadata, and the cover to `NowPlayingPanel`, which draws it inside the video frame (a plain Qt widget, visible only while no video is playing). Python widgets take their colors, font and sizes from `Theme.qml` through `theme.py`.
+- `NowPlayingSource` (in `nowplaying.py`) polls a station's web API in a background thread and hands the song to `PlayerController`, which shows it instead of the stream metadata, and the cover to `NowPlayingPanel`, which draws it inside the video frame (a plain Qt widget, visible only while no video is playing). Python widgets take their colors, font and sizes from `ThemeState` (in `theme.py`), which reads the palettes from `themes.py`; QML receives the same object as the `theme` context property, so both sides change together.
+- `HistoryStore` (in `history_store.py`) saves every radio song in SQLite at `~/.local/share/vlc-ui/history.db`; `HistoryModel` (in `history_model.py`) exposes the rows and the station list to `HistoryPanel.qml`. `Window` shows that panel in a `HistoryDrawer` next to the video, because the native libVLC video cannot be overlapped. `YtMusicSync` (in `ytmusic_sync.py`) adds the pending rows to private YouTube Music playlists in a background thread. `MenuController` (in `menus.py`) builds the native theme menu; native `QMenu`s are used because the bars are fixed-height `QQuickWidget`s and a QML popup would be clipped.
 - `MprisService` (in `mpris.py`) runs the MPRIS D-Bus service in a background thread. `Window` pushes the current state to it on every tick, and the commands it receives (play, pause, seek, volume, open) come back to the Qt thread as a signal.
 - `WindowController` handles window actions (move, minimize, maximize, fullscreen, close, open media, open stream URL). `TrayIcon` is the system tray icon and its menu; closing the window hides it there instead of quitting.
 - The controls sit *below* the video instead of over it, which avoids the compositing conflict between libVLC's native video window and QML overlays.
@@ -238,7 +275,7 @@ Then:
 
 - Single instance: running `vlc-ui` again should show the window that is already in the tray instead of opening a second player
 - Previous / next buttons and a playlist
-- Left sidebar and the "more options" menu
+- Left sidebar and the remaining entries in the "more options" menu (the theme selector is already there)
 - Equalizer, subtitles and media settings menus
 - Window resizing from the edges (frameless window)
 - Overlay controls on top of the video (libVLC video callbacks or libmpv)
@@ -250,8 +287,12 @@ Then:
 | --- | --- |
 | The video opens in a separate window | Run with `QT_QPA_PLATFORM=xcb` (Wayland) |
 | `Could not load the Qt platform plugin "xcb"` | `sudo apt install libxcb-cursor0` |
-| `module "Theme" is not installed` | Keep `qmldir` next to the QML files and do not `import Theme` in them |
+| The window shows a generic icon in the panel (`grouped-window-list`, taskbar) | Run `./install-desktop.sh` again and restart Cinnamon. The entry now has `StartupWMClass=vlc-ui` and the icon is installed in the hicolor theme |
 | An icon does not show up | Check that its file name matches the path in the QML and that it exists in `assets/icons/` |
+| The history drawer is empty | It only records stations with a source in `nowplaying.json` that reports a song. Check the terminal for errors and that `~/.local/share/vlc-ui/` is writable |
+| The drawer header says `YT Music: not set up` | The sync is optional. Follow [Play history and YouTube Music](#play-history-and-youtube-music) to install `ytmusicapi` and create `~/.config/vlc-ui/ytmusic_browser.json` |
+| The drawer header says `YT Music: error (see terminal)` | The browser cookie expired or the account rejected the request. Run `ytmusicapi browser` again and replace `~/.config/vlc-ui/ytmusic_browser.json` |
+| The theme resets between runs | The choice is stored with `QSettings` in `~/.config/vlc-ui/vlc-ui.conf`; check that the file is writable |
 | A radio shows no song title | Not every station publishes it. Run `python tools/icy_probe.py URL --vlc` to see what the station sends (ICY metadata and status pages) and what libVLC reads from it |
 | The player does not show in my bar, or `playerctl -l` does not list `vlc_ui` | Install `dbus-fast` in the project's environment (`.venv/bin/pip install dbus-fast`), make sure the session bus is available (`echo $DBUS_SESSION_BUS_ADDRESS`), and start the player from a terminal to read the message it prints. Check that your bar has an MPRIS module |
 | There is no tray icon and closing the window quits the player | The desktop has no system tray. On GNOME, install the AppIndicator and KStatusNotifierItem Support extension |

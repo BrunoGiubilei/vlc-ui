@@ -2,8 +2,8 @@ import QtQuick
 
 Rectangle {
     id: root
-    color: Theme.bg
-    implicitHeight: Theme.barHeight
+    color: theme.bg
+    implicitHeight: theme.barHeight
 
     // The design is 1920px wide. Everything on the right side is positioned
     // from the right edge, so the bar adapts to narrower windows.
@@ -59,9 +59,9 @@ Rectangle {
         x: 177
         anchors.verticalCenter: parent.verticalCenter
         text: root.fmt(player.timeMs)
-        color: Theme.text
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSize
+        color: theme.text
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSize
     }
 
     // seek bar: 28px track, played part inset by 2px, 8px handle
@@ -72,7 +72,7 @@ Rectangle {
         width: root.rx(1492) - 254
         height: 28
 
-        Rectangle { anchors.fill: parent; radius: Theme.radius; color: Theme.track }
+        Rectangle { anchors.fill: parent; radius: theme.radius; color: theme.track }
 
         Rectangle {
             id: playedRect
@@ -80,7 +80,7 @@ Rectangle {
             height: 24
             width: Math.max(8, (seek.width - 4) * player.position)
             radius: 4
-            color: Theme.played
+            color: theme.played
             visible: !player.live
         }
         Rectangle {
@@ -89,7 +89,7 @@ Rectangle {
             y: 2
             width: 8; height: 24
             radius: 4
-            color: Theme.accent
+            color: theme.accent
         }
 
         // streams: connection status, or station / now playing, instead of the progress
@@ -102,9 +102,9 @@ Rectangle {
             elide: Text.ElideRight
             text: player.statusText !== "" ? player.statusText : (player.live ? player.title : "")
             visible: text !== ""
-            color: Theme.text
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSize
+            color: theme.text
+            font.family: theme.fontFamily
+            font.pixelSize: theme.fontSize
         }
 
         MouseArea {
@@ -124,9 +124,9 @@ Rectangle {
         x: root.rx(1506)
         anchors.verticalCenter: parent.verticalCenter
         text: player.live ? "LIVE" : root.fmt(player.lengthMs)
-        color: player.live ? Theme.accent : Theme.text
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSize
+        color: player.live ? theme.accent : theme.text
+        font.family: theme.fontFamily
+        font.pixelSize: theme.fontSize
     }
 
     // volume
@@ -162,5 +162,6 @@ Rectangle {
     Icon { x: root.rx(1739); y: 15; source: "assets/icons/player_equalizer_button.svg" }
     Icon { x: root.rx(1781); y: 15; source: "assets/icons/player_subtitles_button.svg" }
     Icon { x: root.rx(1823); y: 15; source: "assets/icons/player_mediasettings_button.svg" }
-    Icon { x: root.rx(1870); y: 11; source: "assets/icons/player_tabsmenu_button.svg" }
+    // opens the history drawer (the tabs menu icon is reused until the playlist exists)
+    Icon { x: root.rx(1870); y: 11; source: "assets/icons/player_tabsmenu_button.svg"; onClicked: player.toggleHistory() }
 }

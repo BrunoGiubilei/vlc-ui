@@ -2,8 +2,8 @@
 
 > This file is updated after every change to the project. Newest entries go at the top of the [changelog](#changelog).
 
-**Last updated:** 2026-11-03 (system tray added)
-**Stage:** work in progress. Playback of local files works. Playlist, sidebar and menus do not exist yet.
+**Last updated:** 2026-12-03 (themes, history drawer, YouTube Music sync and desktop icon)
+**Stage:** work in progress. Playback of local files and streams works, and the theme selector, the play-history drawer and the optional YouTube Music sync are implemented. Playlist, sidebar and the remaining menus do not exist yet.
 **Test environment:** Ubuntu, Wayland, run through XWayland (`QT_QPA_PLATFORM=xcb`), fish shell.
 
 ## Working
@@ -16,6 +16,10 @@
 - Cover art, song, artist and "Album · year" in the empty video area for stations with a source in `nowplaying.json`; a desktop notification (with the cover) for each new song while the window is hidden; the tray tooltip shows what is playing
 - System tray: closing the window hides it and playback continues; tray icon with Show/Hide, Play/Pause, Open network stream and Quit; left click shows/hides, middle click plays/pauses. Without a tray, closing quits as before
 - Run without activating the venv: `vlc-ui` launcher, `install-desktop.sh` and the default `QT_QPA_PLATFORM=xcb` in `main.py`
+- Theme selector in the top bar (three-dot icon): original design plus Catppuccin Latte, Frappé, Macchiato and Mocha; applies instantly and is saved with `QSettings`
+- Play-history drawer opened from the list icon in the control bar: radio songs grouped by day, covers, a station filter and the current song highlighted. Stored in SQLite at `~/.local/share/vlc-ui/history.db` (a repeated report of the same song is ignored)
+- Optional YouTube Music sync (`ytmusicapi` + `~/.config/vlc-ui/ytmusic_browser.json`): pending songs go to private per-station playlists in a background thread; the drawer header shows the sync state
+- Desktop integration: the `.desktop` entry sets `StartupWMClass=vlc-ui` and installs the icon in the hicolor theme, so Cinnamon's `grouped-window-list` shows the VLC icon instead of a generic one
 - libVLC playback embedded in the rounded video frame (X11 `set_xwindow`)
 - Play / pause
 - Seek bar with played fill and handle; click or drag to seek
@@ -31,8 +35,8 @@ These elements exist in the QML (they match the design) but do nothing yet.
 |---------|------|-------|
 | Previous / next buttons | `ControlBar.qml` | Playlist |
 | Volume icon (mute) | `ControlBar.qml` | A `mute` slot in `PlayerController` |
-| Equalizer, subtitles, media settings, tabs menu icons | `ControlBar.qml` | Their menus |
-| VLC icon, "more options", left sidebar button | `TopBar.qml` | Menu and sidebar |
+| Equalizer, subtitles and media settings icons | `ControlBar.qml` | Their menus |
+| VLC icon and left sidebar button | `TopBar.qml` | Menu and sidebar |
 
 ## Priority queue
 
@@ -60,7 +64,7 @@ Not done:
   2. ~~Cover art and "Album, year" in the canvas for audio streams~~ done (2026-11-06).
   3. ~~MPRIS (D-Bus): song, artist and cover in the desktop's media widget and lock screen, and the keyboard media keys~~ implemented (2026-11-07), needs a test on Niri.
   4. Lyrics (with the Portuguese translation) in a panel. Needs a place in the interface; fits the planned sidebar. The text is HTML with `<br>` and is third-party content served by the station's site.
-  5. History of songs played in this session, and a button to open the song in iTunes.
+  5. ~~History of songs played in this session~~ done (2026-12-03): the history drawer shows the radio songs from SQLite, with day groups and a station filter; an optional sync mirrors them to private YouTube Music playlists. A button to open the song in iTunes is still open.
 - Other stations need their own entry in `nowplaying.json` (see the README).
 - There is no visible button for "Open network stream" yet; the design has no icon for it. Decide whether it goes in the "more options" menu.
 - Radio has no video: the canvas stays empty, as it does for audio files.
@@ -68,10 +72,9 @@ Not done:
 
 ### 2. Run as a standalone program: implemented (first step)
 
-Tested by the owner. `main.py` sets `QT_QPA_PLATFORM=xcb` by default on Linux (an existing value wins); `vlc-ui` is the launcher; `install-desktop.sh` installs the `~/.local/bin/vlc-ui` symlink and the `.desktop` entry (`--uninstall` removes both).
+Tested by the owner. `main.py` sets `QT_QPA_PLATFORM=xcb` by default on Linux (an existing value wins); `vlc-ui` is the launcher; `install-desktop.sh` installs the `~/.local/bin/vlc-ui` symlink, the `.desktop` entry and the hicolor icon (`--uninstall` removes all three).
 
 Not done:
-- The window may not group under the right icon in the dock on some desktops; if so, set the application/desktop file name in Qt and add `StartupWMClass` to the `.desktop` file.
 - Compiled executable (PyInstaller or `pyside6-deploy`) and AppImage/Flatpak. QML files and `assets/icons/` would have to be bundled, and libVLC would still come from the system VLC install. Only worth it if the launcher is not enough.
 
 ## MPRIS: implemented, needs a test on Niri
@@ -115,6 +118,28 @@ Not done:
 - Option to start hidden in the tray.
 - The tooltip is static ("VLC UI"); it could show the station or title.
 
+## Play history and YouTube Music: implemented, needs a real-account test
+
+The history is stored in SQLite at `~/.local/share/vlc-ui/history.db`. `HistoryStore` creates the `plays`, `yt_playlists` and `yt_matches` tables (and migrates older databases), records a song only when it differs from the last song of the same station, and exposes the rows and station list. `HistoryModel` turns them into a `QAbstractListModel` (title, artist, album, cover URL, time, day, station, current id). The list icon in the control bar emits `PlayerController.historyRequested`; `Window` opens/closes the `HistoryDrawer` (a `QQuickWidget` next to the video, width animated from 0 to 340 px) with `HistoryPanel.qml`.
+
+The optional `YtMusicSync` job searches each pending song with `ytmusicapi`, creates one private playlist per station and adds the songs in the background, without downloading audio. It only runs when `~/.config/vlc-ui/ytmusic_browser.json` exists; otherwise the drawer header says `YT Music: not set up`.
+
+Tested here offscreen:
+- `HistoryStore`: insert, dedupe of the same song per station, recent rows, station list.
+- `HistoryModel`: row count, roles and local time/day labels.
+- `HistoryPanel.qml`: loads with `status() == Ready` and no errors; the drawer animates from 0 to 340 px and hides again.
+- `YtMusicSync`: reports `not set up` without the auth file.
+
+Needs a test on the owner's machine:
+- A real station (Antena 1) adds one row per song change to `~/.local/share/vlc-ui/history.db`, and the drawer shows it without duplicating.
+- The drawer opens next to the video with the real libVLC window, and the station chips filter the list.
+- With a valid `ytmusic_browser.json`: the private playlists appear on the test account, the same song is not added twice, and the header shows `YT Music: N synced`.
+
+Not done:
+- Local files are not recorded; the history is for radio songs (the schema is station-based).
+- Covers are stored as URLs only, not cached.
+- No "sync now" button, delete/export, or retry action in the drawer.
+
 ## Roadmap
 
 - Single instance (a second `vlc-ui` shows the running window)
@@ -145,12 +170,29 @@ Not done:
 | `vlc-ui` | Launcher script (runs `main.py` with the project's `.venv`) |
 | `mpris.py` | MPRIS D-Bus service in a background thread (`dbus-fast`): metadata, status, commands, cover cache |
 | `nowplaying_panel.py` | Cover, song, artist and album widget inside the video frame |
-| `theme.py` | Reads the design tokens of `Theme.qml` for Python widgets |
+| `theme.py` | `ThemeState`: current palette exposed to Python and QML, saves the chosen flavor with `QSettings` |
+| `themes.py` | Original palette plus the four Catppuccin flavors, shared metrics and color helpers |
+| `history_store.py` | `HistoryStore`: SQLite play history at `~/.local/share/vlc-ui/history.db`, deduplication, station list and YouTube Music sync columns |
+| `history_model.py` | `HistoryModel`: rows and station list exposed to the history drawer |
+| `ytmusic_sync.py` | `YtMusicSync`: optional background sync to private YouTube Music playlists |
+| `menus.py` | `MenuController`: native theme selector menu styled with the current tokens |
 | `nowplaying.py` / `nowplaying.json` | Song titles from a station's own web API: polling thread, and the list of stations |
 | `tools/icy_probe.py` | Diagnostic: shows the ICY metadata, status pages and (with `--vlc`) the libVLC metadata of a radio URL |
-| `install-desktop.sh` | Installs/removes the `~/.local/bin/vlc-ui` symlink and the `.desktop` menu entry |
+| `install-desktop.sh` | Installs/removes the `~/.local/bin/vlc-ui` symlink, the `.desktop` entry and the hicolor icon |
 
 ## Changelog
+
+### 2026-12-03 (themes, history drawer, YouTube Music sync and desktop icon)
+- New `themes.py` (`FLAVORS`, `METRICS`, `mix`, `tokens_for`): original palette plus Catppuccin Latte, Frappé, Macchiato and Mocha. `theme.py` is now `ThemeState` (current flavor, tokens, flavors, `setFlavor`, `QSettings` persistence) and is passed to every `QQuickWidget` as the `theme` context property; `Theme.qml` and `qmldir` were removed.
+- New `history_store.py` (`HistoryStore`): SQLite at `~/.local/share/vlc-ui/history.db` with the `plays`, `yt_playlists` and `yt_matches` tables, migration for older databases, per-station deduplication and the sync columns.
+- New `history_model.py` (`HistoryModel`): `QAbstractListModel` with title, artist, album, cover URL, local time, day label, station and current id, plus the station list.
+- New `HistoryPanel.qml` and `HistoryDrawer` in `main.py`: the list icon in the control bar opens a drawer next to the video (width animated 0→340 px). It has day sections, station filter chips, covers, the current song in the accent color, an empty state and the YouTube Music status. The drawer cannot overlay the native libVLC video, so it lives in the canvas `QHBoxLayout`.
+- New `ytmusic_sync.py` (`YtMusicSync`): optional background sync of pending songs to private per-station playlists with `ytmusicapi`; it opens its own SQLite connection and reports progress through signals. Without `~/.config/vlc-ui/ytmusic_browser.json` it stays idle (`YT Music: not set up`).
+- New `menus.py` (`MenuController`): native `QMenu` for the theme selector (three-dot icon), styled with the current tokens. Native menus are used because QML popups would be clipped by the fixed-height `QQuickWidget`s.
+- `main.py`: app metadata (`vlc-ui`, desktop file name), `THEME_STATE`/`THEME`, `set_contexts`/`make_quick(contexts, qml, height)`, `_station`/`_station_name`/`_record_song`, `HistoryStore`/`HistoryModel`/`YtMusicSync`/`HistoryDrawer`, `apply_theme`, `player.toggleHistory()`.
+- `nowplaying_panel.py`: `set_theme` and shared label style helper so the panel follows the selected theme.
+- `install-desktop.sh`: installs the icon under `~/.local/share/icons/hicolor/scalable/apps/vlc-ui.svg`, uses `Icon=vlc-ui`, `StartupWMClass=vlc-ui` and `StartupNotify=true`, and refreshes the icon/desktop caches. This fixes the generic icon in Cinnamon's `grouped-window-list` (the app used to run with `WM_CLASS=main.py`).
+- README, `ARCHITECTURE.md`, `STYLE_GUIDE.md` and this file updated. Tested with offscreen Qt: QML loads without errors, the theme context property updates both bars, the history drawer opens/closes (340/0 px), and the store/model record and deduplicate songs. Still needs a visual check on the real desktop and a test against the real YouTube Music account.
 
 ### 2026-11-07 (MPRIS)
 - New `mpris.py`: `MprisService` (`org.mpris.MediaPlayer2` and `.Player` interfaces, `command` signal, `update(state)`), `build_metadata`, `cache_cover`. Optional dependency `dbus-fast`; Linux only; a second instance uses the `.instance<pid>` name.
