@@ -150,6 +150,10 @@ class NowPlayingPanel(QWidget):
         """True shows the lyrics page, False the cover page; both occupy the same area."""
         self._lyrics_on = bool(on)
         self._stack.setCurrentWidget(self.lyrics_page if self._lyrics_on else self.info_page)
+        # The panel starts transparent so the cover page never steals the pointer from the
+        # video frame. WA_TransparentForMouseEvents also blocks the children, so it has to
+        # be lifted while the lyrics are shown or the scroll area never gets the wheel.
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, not self._lyrics_on)
 
     def set_lyrics(self, text):
         """Sets the text of the lyrics page (also used for messages such as "Loading...")."""
