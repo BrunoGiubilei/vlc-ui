@@ -2,8 +2,13 @@ import os
 import sys
 from pathlib import Path
 
-# Ensure Node.js is in PATH for yt-dlp YouTube signature solving
-os.environ["PATH"] = "/tmp/node/bin:" + os.environ.get("PATH", "")
+# Garante um runtime JS (Node 20+ ou Deno) no PATH para o yt-dlp resolver o YouTube.
+# Só adiciona os diretórios que realmente existem.
+for _js_dir in (Path.home() / ".local" / "node" / "bin",
+                Path.home() / ".deno" / "bin",
+                Path("/tmp/node/bin")):
+    if _js_dir.is_dir():
+        os.environ["PATH"] = f"{_js_dir}:{os.environ.get('PATH', '')}"
 
 import vlc
 from PySide6.QtCore import (QObject, Property, Signal, Slot, QTimer, QUrl, Qt, QRectF,
@@ -21,9 +26,13 @@ from radio_urls import RadioUrlModel, RadioUrlStore
 from ytmusic_sync import YtMusicSync
 from mpris import EMPTY_STATE, MprisService, cache_cover
 from nowplaying_panel import NowPlayingPanel
+from lyrics import LyricsFetcher
 from theme import ThemeState
 
-HERE = Path(__file__).parent
+# PyInstaller extracts the bundled files (QML, icons and nowplaying.json) to a
+# temporary folder and exposes its path as sys._MEIPASS. Running from source, the
+# files stay next to this one.
+HERE = Path(getattr(sys, "_MEIPASS", Path(__file__).parent))
 
 STREAM_SCHEMES = {"http", "https", "rtsp", "rtmp", "mms", "mmsh", "udp", "rtp", "ftp"}
 
@@ -48,9 +57,10 @@ class PlayerController(QObject):
     tick = Signal()
     historyRequested = Signal()
 
-    def __init__(self, mp):
+    def __init__(self, mp, window):
         super().__init__()
         self.mp = mp
+        self.window = window
         self._stream = False
         self._media = None
         self._now_text = ""
@@ -134,6 +144,14 @@ class PlayerController(QObject):
     def togglePlay(self):
         self.mp.pause()
 
+    @Slot()
+    def next(self):
+        self.window.play_queue_next()
+
+    @Slot()
+    def previous(self):
+        self.window.play_queue_prev()
+
     @Slot(float)
     def seek(self, pos):
         self.mp.set_position(pos)
@@ -146,6 +164,10 @@ class PlayerController(QObject):
     def toggleHistory(self):
         # The history drawer lives in the main window; it listens to this signal
         self.historyRequested.emit()
+
+    @Slot()
+    def toggleLyrics(self):
+        self.window.toggle_lyrics()
 
 
 class WindowController(QObject):
@@ -349,17 +371,27 @@ class Window(QWidget):
 
         self.instance = vlc.Instance()
         self.mp = self.instance.media_player_new()
+        # The embedded video must not handle the pointer itself: libVLC's X11 child
+        # window would cover the Qt frame, Qt would never get Enter/Leave there and the
+        # cursor of the last widget hovered (e.g. the hand over the drawer) stays stuck
+        self.mp.video_set_mouse_input(False)
+        self.mp.video_set_key_input(False)
 
         self.video = RoundedFrame(THEME["canvasRadius"])
         self.video.setStyleSheet("background:" + THEME["canvas"])
+        # Explicit cursor on the native video window; libVLC's child window inherits it
+        self.video.setCursor(Qt.ArrowCursor)
 
         # Cover, song and album over the empty video area (audio streams only)
         self.panel = NowPlayingPanel(self.video, THEME)
+        self.lyrics_fetcher = LyricsFetcher(self)
+        self.lyrics_fetcher.loaded.connect(self.on_lyrics_loaded)
+        self._lyrics_mode = False
         fl = QVBoxLayout(self.video)
         fl.setContentsMargins(0, 0, 0, 0)
         fl.addWidget(self.panel)
 
-        self.player_ctrl = PlayerController(self.mp)
+        self.player_ctrl = PlayerController(self.mp, self)
         self.win_ctrl = WindowController(self)
 
         self.top = make_quick(
@@ -378,6 +410,8 @@ class Window(QWidget):
         self.history_model = HistoryModel(self.history, self)
         self.history_model.playYoutubeRequested.connect(self.on_play_youtube)
         self.yt_sync = YtMusicSync(self)
+        self._current_queue = []
+        self._queue_index = -1
         self.drawer = HistoryDrawer(self.history_model, self.yt_sync, THEME_STATE)
         self.yt_sync.schedule(5000)  # sends songs left pending from previous runs
         self.player_ctrl.historyRequested.connect(self.drawer.toggle)
@@ -592,6 +626,28 @@ class Window(QWidget):
         self.panel.set_info(info)
         self._record_song(info)
 
+        # Request lyrics
+        artist = info.get("artist", "")
+        song = info.get("song") or info.get("text", "")
+        if song:
+            self.panel.set_lyrics("Carregando...")
+            self.lyrics_fetcher.request(artist, song)
+
+    def toggle_lyrics(self):
+        self._lyrics_mode = not self._lyrics_mode
+        self.panel.set_lyrics_mode(self._lyrics_mode)
+
+    def on_lyrics_loaded(self, result):
+        if not self._song_info:
+            return
+        current_song = self._song_info.get("song") or self._song_info.get("text", "")
+        if result.get("song") == current_song:
+            if result.get("failed"):
+                self.panel.set_lyrics("Não foi possível carregar as letras.")
+            else:
+                text = result.get("text", "")
+                self.panel.set_lyrics(text if text else "Nenhuma letra encontrada.")
+
     def _on_cover(self, source, result):
         if source is not self._now_source:
             return
@@ -601,64 +657,80 @@ class Window(QWidget):
         self.notify_song()
 
     def on_play_youtube(self, video_id, station):
-        print(f"[vlc-ui debug] on_play_youtube called with video_id={video_id}, station={station}", file=sys.stderr)
-        if not video_id:
-            print("[vlc-ui debug] video_id is empty, aborting.", file=sys.stderr)
+        # Set queue as all current items in the history model (or filtered by station)
+        self._current_queue = [
+            (row["yt_video_id"], row["station"])
+            for row in self.history_model._rows
+            if row["yt_video_id"] and row["yt_status"] == 1
+        ]
+        try:
+            self._queue_index = self._current_queue.index((video_id, station))
+        except ValueError:
+            self._queue_index = 0
+        self._play_queue_item()
+
+    def _play_queue_item(self):
+        if not self._current_queue or self._queue_index < 0 or self._queue_index >= len(self._current_queue):
             return
+        video_id, station = self._current_queue[self._queue_index]
+
+        # Find the row info from history model to update song info, title and cover
+        row_data = None
+        for r in self.history_model._rows:
+            if r["yt_video_id"] == video_id and r["station"] == station:
+                row_data = r
+                break
+
+        print(f"[vlc-ui debug] playing queue index {self._queue_index}/{len(self._current_queue)-1}: video_id={video_id}", file=sys.stderr)
         try:
             from yt_dlp import YoutubeDL
             from pathlib import Path
             import tempfile, json
 
-            auth_file = Path.home() / ".config" / "vlc-ui" / "ytmusic_browser.json"
-            print(f"[vlc-ui debug] auth_file exists: {auth_file.is_file()}", file=sys.stderr)
-
             ydl_opts = {
                 'format': 'ba',
                 'noplaylist': True,
                 'quiet': False,
-                'extractor-args': {'youtube': {'player_client': ['mweb', 'web']}},
+                'js_runtimes': {'deno': {}, 'node': {}},
             }
 
-            temp_cookie = None
-            # Do not use cookiefile for yt-dlp playback extraction to prevent YouTube format blocking
-            if False and auth_file.is_file():
-                try:
-                    data = json.loads(auth_file.read_text())
-                    cookie_str = data.get('cookie', '')
-                    if cookie_str:
-                        lines = ['# Netscape HTTP Cookie File']
-                        for item in cookie_str.split(';'):
-                            if '=' in item:
-                                parts = item.strip().split('=', 1)
-                                name, val = parts[0].strip(), parts[1].strip()
-                                if name:
-                                    lines.append(f'.youtube.com\tTRUE\t/\tTRUE\t0\t{name}\t{val}')
-                        if len(lines) > 1:
-                            fd, temp_cookie = tempfile.mkstemp(text=True)
-                            with open(fd, 'w') as f:
-                                f.write('\n'.join(lines))
-                            ydl_opts['cookiefile'] = temp_cookie
-                            print(f"[vlc-ui debug] created temp cookie file at {temp_cookie}", file=sys.stderr)
-                except Exception as ex:
-                    print(f"[vlc-ui debug] failed to parse cookies: {ex}", file=sys.stderr)
-
-            os.environ['PATH'] = '/tmp/node/bin:' + os.environ.get('PATH', '')
             print(f"[vlc-ui debug] starting yt-dlp extraction for https://www.youtube.com/watch?v={video_id}", file=sys.stderr)
-            try:
-                with YoutubeDL(ydl_opts) as ydl:
-                    info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
-                    audio_url = info.get('url') if info else None
-                    print(f"[vlc-ui debug] yt-dlp extracted audio_url: {audio_url}", file=sys.stderr)
-                    if audio_url:
-                        print(f"[vlc-ui debug] passing audio_url to VLC _play()", file=sys.stderr)
-                        self._play(self.instance.media_new(audio_url), stream=True, url=audio_url, name=info.get('title', 'YouTube Audio'), uri=audio_url)
-                        return
-            finally:
-                if temp_cookie and Path(temp_cookie).exists():
-                    Path(temp_cookie).unlink()
-                    print(f"[vlc-ui debug] removed temp cookie file", file=sys.stderr)
+            with YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+                audio_url = info.get('url') if info else None
+                if audio_url:
+                    self._play(self.instance.media_new(audio_url), stream=True, url=audio_url, name="", uri=audio_url)
 
+                    if row_data:
+                        song_info = {
+                            "artist": row_data["artist"],
+                            "song": row_data["title"],
+                            "album": row_data["album"],
+                            "year": row_data["year"],
+                            "cover": row_data["cover_url"],
+                            "text": f"{row_data['artist']} — {row_data['title']}" if row_data["artist"] else row_data["title"]
+                        }
+                        self._song_info = song_info
+                        self.player_ctrl.set_now_playing(song_info["text"])
+                        self.panel.set_info(song_info)
+                        self.history_model.set_current(row_data["id"])
+
+                        # Download and cache cover art if available
+                        cover_url = row_data["cover_url"]
+                        if cover_url:
+                            from nowplaying import fetch_cover
+                            cover_bytes = fetch_cover(cover_url)
+                            if cover_bytes:
+                                self.panel.set_cover(cover_url, cover_bytes)
+                                self._art_url = cache_cover(cover_bytes, cover_url)
+
+                        # Request lyrics
+                        artist = row_data["artist"] or ""
+                        song = row_data["title"] or ""
+                        if song:
+                            self.panel.set_lyrics("Carregando...")
+                            self.lyrics_fetcher.request(artist, song)
+                    return
         except Exception as e:
             print(f"[vlc-ui] could not extract YouTube stream for {video_id}: {e}", file=sys.stderr)
             import traceback
@@ -669,27 +741,20 @@ class Window(QWidget):
             "YouTube Playback",
             "Could not extract playable stream from YouTube Music.",
         )
-        # A desktop notification for the new song, only while the window is out of sight
-        info = self._song_info
-        if not info or not info["text"]:
-            return
-        if self.isVisible() and not self.isMinimized():
-            return
-        if not (QSystemTrayIcon.isSystemTrayAvailable() and QSystemTrayIcon.supportsMessages()):
-            return
-        cover = self.panel.cover_pixmap()
-        album = " \u00b7 ".join(p for p in (info["album"], info["year"]) if p)
-        self.tray.showMessage(
-            info["song"] or info["text"],
-            "\n".join(p for p in (info["artist"], album) if p),
-            QIcon(cover) if cover is not None else QSystemTrayIcon.Information,
-            5000,
-        )
 
-    def on_tick(self):
+    def play_queue_next(self):
+        if not self._current_queue:
+            return
+        self._queue_index = (self._queue_index + 1) % len(self._current_queue)
+        self._play_queue_item()
+
+    def play_queue_prev(self):
+        if not self._current_queue:
+            return
+        self._queue_index = (self._queue_index - 1) % len(self._current_queue)
+        self._play_queue_item()
         title = self.player_ctrl.title
         self.sync_tray_tooltip(title)
-        self.sync_mpris(title)
 
     def sync_tray_tooltip(self, title):
         # The tray tooltip shows what is playing (updated only when it changes)
@@ -730,7 +795,9 @@ class Window(QWidget):
         )
         return state
 
-    def sync_mpris(self, title):
+    def on_tick(self):
+        title = self.player_ctrl.title
+        self.sync_tray_tooltip(title)
         state = self.mpris_state(title)
         track_key = (state["uri"], state["title"], state["artist"], state["album"])
         if track_key != self._track_key:

@@ -69,7 +69,7 @@ Windows and macOS instructions are at the end of this document and are **unteste
 
 - Python 3.10 or newer
 - [VLC](https://www.videolan.org/vlc/) installed on the system (the Python package only calls the installed libVLC library)
-- Python packages: `PySide6` and `python-vlc`; on Linux also `dbus-fast` (optional, only for MPRIS) and `ytmusicapi` (optional, only for the YouTube Music sync)
+- Python packages: `PySide6` and `python-vlc`; on Linux also `dbus-fast` (optional, only for MPRIS), `ytmusicapi` and `browser-cookie3` (both optional, only for the YouTube Music sync)
 - [Inter](https://rsms.me/inter/) font (optional, used by the design; Qt falls back to another font if it is missing)
 
 ### Ubuntu / Debian
@@ -104,6 +104,12 @@ source .venv/bin/activate.fish
 pip install PySide6 python-vlc dbus-fast
 ```
 
+Optional, for the YouTube Music sync:
+
+```bash
+pip install ytmusicapi browser-cookie3
+```
+
 Run the player:
 
 ```bash
@@ -130,6 +136,27 @@ vlc-ui
 The script creates a `~/.local/bin/vlc-ui` symlink, a `~/.local/share/applications/vlc-ui.desktop` entry and the icon under `~/.local/share/icons/hicolor/scalable/apps/vlc-ui.svg`. The `.desktop` entry uses `StartupWMClass=vlc-ui`, so panels such as Cinnamon's `grouped-window-list` associate the running window with the launcher and show the icon. Run it again if you move the project folder, and use `./install-desktop.sh --uninstall` to remove all three.
 
 If an already-open panel keeps the old icon, restart Cinnamon (or log out and back in) so it reloads the application cache.
+
+### Build a standalone executable (Linux)
+
+To run the player without Python or a virtual environment, build a single-file executable with PyInstaller:
+
+```bash
+.venv/bin/pip install pyinstaller
+./build-executable.sh
+```
+
+The result is `dist/vlc-ui` (about 205 MB). Run it directly:
+
+```bash
+./dist/vlc-ui
+```
+
+The executable bundles Python, PySide6, the QML files, the icons and `nowplaying.json`. **VLC itself is not bundled**: libVLC and its plugins are still loaded from the VLC installed on the system, as described in [Requirements](#requirements), so VLC must be installed on the machine that runs it.
+
+Optional features are included only if their packages are installed in the environment used for the build: `dbus-fast` (MPRIS), `ytmusicapi` and `browser-cookie3` (YouTube Music sync), and `yt-dlp` (playing songs from the history). Build on the oldest distribution you want to support, because the executable depends on the glibc of the build machine.
+
+After building, `./install-desktop.sh` uses `dist/vlc-ui` instead of the Python launcher, so the application menu and the `vlc-ui` command start the executable.
 
 ## Usage
 
@@ -177,26 +204,22 @@ To add a station, open its web player in the browser, open the developer tools (
 
 Every song reported by a station with a source in `nowplaying.json` is saved in `~/.local/share/vlc-ui/history.db` (SQLite). The list button at the right end of the control bar opens the history drawer next to the video: songs are grouped by day, the station filter chips come from the history itself, and the song playing now is highlighted in the accent color. A repeated report of the same song is ignored, so polling the station API does not create duplicates.
 
-The history can also be mirrored to **private YouTube Music playlists**, one per station. This is optional and only creates playlist entries; no audio is downloaded. Install the extra package in the same virtual environment:
+The history can also be mirrored to **private YouTube Music playlists**, one per station. This is optional and only creates playlist entries; no audio is downloaded. Install the extra packages in the same virtual environment:
 
 ```bash
-pip install ytmusicapi
+pip install ytmusicapi browser-cookie3
 ```
 
-Authenticate once with the **test account** (not your main account):
+Log in to `music.youtube.com` with the **test account** (not your main account) in the browser you normally use. The player reads the session cookies straight from the browser's database and writes `~/.config/vlc-ui/ytmusic_browser.json` by itself, so there is no header to copy and no command to run:
 
-1. Log in at `music.youtube.com` in Firefox.
-2. Open the developer tools (F12) → Network → filter `/browse` → reload the page → open a **POST** request with status **200** → right click → *Copy Value → Copy Request Headers*. The copied text must contain a `Cookie:` line.
-3. With the virtual environment active, run `ytmusicapi browser`, paste the headers, press Enter and then Ctrl+D. It creates a `browser.json` file.
-4. Move it and protect it:
+- Firefox and Firefox-based browsers (Zen, LibreWolf, Waterfox, Floorp, including Flatpak builds) are read directly from their `cookies.sqlite`.
+- Chrome, Chromium, Brave, Edge, Opera and Vivaldi are read when `browser-cookie3` is installed and the system keyring lets it decrypt the cookies.
 
-```bash
-mkdir -p ~/.config/vlc-ui
-mv browser.json ~/.config/vlc-ui/ytmusic_browser.json
-chmod 600 ~/.config/vlc-ui/ytmusic_browser.json
-```
+The cookies are renewed from the browser at the start of every sync. When YouTube answers `401 Unauthorized` (for example after a long sleep or after the browser refreshes the session), the sync rebuilds the credentials from the browser and retries; if the browser is now signed in to another account, the station gets a new playlist. Nothing is shown on screen and the browser is never started.
 
-The drawer header shows the sync state (`YT Music: 12 synced`, `not set up`, `not found` or `error (see terminal)`). The file gives access to the account, so never commit it or paste it in a public place. If the cookie expires, repeat steps 2–4. Without the file the player works normally and the header just says `YT Music: not set up`.
+If no browser session can be found and an old `~/.config/vlc-ui/ytmusic_browser.json` exists, that file is used as a fallback. You can still create it by hand with `ytmusicapi browser` (steps in the [troubleshooting](#troubleshooting) table); when the browser has a session, its cookies take precedence over the file.
+
+The drawer header shows the sync state (`YT Music: 12 synced`, `not set up`, `not found` or `error (see terminal)`). The auth file (and the browser database) give access to the account, so never commit it or paste it in a public place. Without a browser session or a previous file the player works normally and the header just says `YT Music: not set up`.
 
 ### Desktop integration (MPRIS)
 
@@ -240,9 +263,12 @@ vlc-ui/
 ├── history_model.py # HistoryModel: plays and station list exposed to the drawer
 ├── radio_urls.py    # RadioUrlStore/RadioUrlModel: remembered radio URLs
 ├── ytmusic_sync.py  # Optional sync of the history to private YouTube Music playlists
+├── ytmusic_auth.py  # Rebuilds the YouTube Music session from the browser cookies
 ├── nowplaying.json  # Stations that need it (stream match, endpoint, JSON fields)
 ├── vlc-ui           # Launcher script (uses .venv, works from any folder)
-├── install-desktop.sh  # Installs the launcher, menu entry and icon
+├── vlc-ui.spec      # PyInstaller recipe (bundles QML, icons and nowplaying.json)
+├── build-executable.sh  # Builds the standalone executable at dist/vlc-ui
+├── install-desktop.sh  # Installs the launcher/executable, menu entry and icon
 ├── tools/
 │   └── icy_probe.py # Shows what a radio stream publishes as "now playing"
 ├── TopBar.qml       # Custom title bar
@@ -260,7 +286,7 @@ vlc-ui/
 - The top bar and the control bar are `QQuickWidget`s that load QML files.
 - `PlayerController` exposes the playback state (position, time, length, volume, playing, and for streams `live`, `statusText` and `title`) to QML and receives actions such as play/pause, seek and volume.
 - `NowPlayingSource` (in `nowplaying.py`) polls a station's web API in a background thread and hands the song to `PlayerController`, which shows it instead of the stream metadata, and the cover to `NowPlayingPanel`, which draws it inside the video frame (a plain Qt widget, visible only while no video is playing). Python widgets take their colors, font and sizes from `ThemeState` (in `theme.py`), which reads the palettes from `themes.py`; QML receives the same object as the `theme` context property, so both sides change together.
-- `HistoryStore` (in `history_store.py`) saves every radio song in SQLite at `~/.local/share/vlc-ui/history.db`; `HistoryModel` (in `history_model.py`) exposes the rows and the station list to `HistoryPanel.qml`. `Window` shows that panel in a `HistoryDrawer` next to the video, because the native libVLC video cannot be overlapped. `YtMusicSync` (in `ytmusic_sync.py`) adds the pending rows to private YouTube Music playlists in a background thread. `RadioUrlStore`/`RadioUrlModel` (in `radio_urls.py`) keep the radio URLs in the same database, and `SettingsPanel.qml` (shown by `SettingsDrawer`) lists them next to the theme selector. Both drawers share the same `SideDrawer` animation, so they open and close with the same dynamics.
+- `HistoryStore` (in `history_store.py`) saves every radio song in SQLite at `~/.local/share/vlc-ui/history.db`; `HistoryModel` (in `history_model.py`) exposes the rows and the station list to `HistoryPanel.qml`. `Window` shows that panel in a `HistoryDrawer` next to the video, because the native libVLC video cannot be overlapped. `YtMusicSync` (in `ytmusic_sync.py`) adds the pending rows to private YouTube Music playlists in a background thread, renewing its session from the browser cookies (`ytmusic_auth.py`) instead of asking for new headers. `RadioUrlStore`/`RadioUrlModel` (in `radio_urls.py`) keep the radio URLs in the same database, and `SettingsPanel.qml` (shown by `SettingsDrawer`) lists them next to the theme selector. Both drawers share the same `SideDrawer` animation, so they open and close with the same dynamics.
 - `MprisService` (in `mpris.py`) runs the MPRIS D-Bus service in a background thread. `Window` pushes the current state to it on every tick, and the commands it receives (play, pause, seek, volume, open) come back to the Qt thread as a signal.
 - `WindowController` handles window actions (move, minimize, maximize, fullscreen, close, open media, open stream URL). `TrayIcon` is the system tray icon and its menu; closing the window hides it there instead of quitting.
 - The controls sit *below* the video instead of over it, which avoids the compositing conflict between libVLC's native video window and QML overlays.
@@ -270,7 +296,7 @@ vlc-ui/
 Next up:
 
 1. A visible entry for "Open network stream" in the interface (today it is only the `Ctrl+N` shortcut) and support for playlist URLs (`.m3u` / `.pls`), which many radios use.
-2. A compiled executable for the standalone program (the launcher and the `.desktop` entry already work). Optional, see [Install as an application](#install-as-an-application-linux).
+2. Builds for Windows and macOS. The PyInstaller spec is cross-platform, but only the Linux build was tested (see [Build a standalone executable](#build-a-standalone-executable-linux)).
 
 Then:
 
@@ -291,8 +317,8 @@ Then:
 | The window shows a generic icon in the panel (`grouped-window-list`, taskbar) | Run `./install-desktop.sh` again and restart Cinnamon. The entry now has `StartupWMClass=vlc-ui` and the icon is installed in the hicolor theme |
 | An icon does not show up | Check that its file name matches the path in the QML and that it exists in `assets/icons/` |
 | The history drawer is empty | It only records stations with a source in `nowplaying.json` that reports a song. Check the terminal for errors and that `~/.local/share/vlc-ui/` is writable |
-| The drawer header says `YT Music: not set up` | The sync is optional. Follow [Play history and YouTube Music](#play-history-and-youtube-music) to install `ytmusicapi` and create `~/.config/vlc-ui/ytmusic_browser.json` |
-| The drawer header says `YT Music: error (see terminal)` | The browser cookie expired or the account rejected the request. Run `ytmusicapi browser` again and replace `~/.config/vlc-ui/ytmusic_browser.json` |
+| The drawer header says `YT Music: not set up` | The sync is optional. Install `ytmusicapi` (and `browser-cookie3` for Chromium browsers) and log in at `music.youtube.com` in Firefox, Zen or another supported browser. See [Play history and YouTube Music](#play-history-and-youtube-music) |
+| The drawer header says `YT Music: error (see terminal)` | The browser found by the player is logged out or its cookies could not be read. Log in again at `music.youtube.com` in that browser, or create `~/.config/vlc-ui/ytmusic_browser.json` by hand: copy the request headers from a `/browse` request in the developer tools, run `ytmusicapi browser`, paste them and press Enter then Ctrl+D, then move `browser.json` to that path and run `chmod 600` on it |
 | The theme resets between runs | The choice is stored with `QSettings` in `~/.config/vlc-ui/vlc-ui.conf`; check that the file is writable |
 | A radio shows no song title | Not every station publishes it. Run `python tools/icy_probe.py URL --vlc` to see what the station sends (ICY metadata and status pages) and what libVLC reads from it |
 | The player does not show in my bar, or `playerctl -l` does not list `vlc_ui` | Install `dbus-fast` in the project's environment (`.venv/bin/pip install dbus-fast`), make sure the session bus is available (`echo $DBUS_SESSION_BUS_ADDRESS`), and start the player from a terminal to read the message it prints. Check that your bar has an MPRIS module |

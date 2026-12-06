@@ -306,7 +306,8 @@ Module-level pieces that are not classes:
 | `ThemeState` (`theme.py`) | QObject that exposes the current palette to QML (context property `theme`) and Python widgets, and saves the chosen flavor with `QSettings` |
 | `HistoryStore` (`history_store.py`) | SQLite storage of the radio songs (`~/.local/share/vlc-ui/history.db`), station list, deduplication and the YouTube Music sync columns |
 | `HistoryModel` (`history_model.py`) | `QAbstractListModel` that exposes the plays and the station list to the drawer, with day and time labels in local time |
-| `YtMusicSync` (`ytmusic_sync.py`) | Background sync of pending songs to private per-station YouTube Music playlists (optional, needs `ytmusicapi` and the browser headers file) |
+| `YtMusicSync` (`ytmusic_sync.py`) | Background sync of pending songs to private per-station YouTube Music playlists (optional, needs `ytmusicapi`), renewing the session from the browser cookies |
+| `refresh_auth()`, `available()` (`ytmusic_auth.py`) | Read the YouTube cookies from the local browsers and rewrite `~/.config/vlc-ui/ytmusic_browser.json` (optional, `browser-cookie3` only for Chromium browsers) |
 | `RadioUrlStore` (`radio_urls.py`) | SQLite table of the radio URLs opened before (`radio_urls`, same database), with the friendly label and the last-used time |
 | `RadioUrlModel` (`radio_urls.py`) | `QAbstractListModel` with the remembered URLs, labels and relative time labels for the settings drawer |
 | `cache_cover(data, key)`, `build_metadata(state)` (`mpris.py`) | Save the cover as a file for the shell to load (only the current one is kept) and build the MPRIS Metadata dictionary |
@@ -627,7 +628,7 @@ sequenceDiagram
 
 `Window._record_song` is called at the end of `_on_now_playing`, after the control bar and the cover panel were updated, so a database error cannot break the now-playing display. The station name comes from the `"name"` field in `nowplaying.json`, falling back to the stream host.
 
-`YtMusicSync` only runs when `~/.config/vlc-ui/ytmusic_browser.json` exists. It searches each pending song with `ytmusicapi`, creates one private playlist per station, avoids duplicates with the database and updates the header status (`synced`, `not found`, `pending`). It runs in a `QThreadPool` job with its own SQLite connection; no audio is downloaded.
+`YtMusicSync` only runs when there is a browser session or `~/.config/vlc-ui/ytmusic_browser.json` (it is optional). Before each run `ytmusic_auth.refresh_auth()` rewrites the file from the cookies of Firefox, Zen and the other Firefox-based browsers (or Chromium browsers through `browser-cookie3`), so the session follows the browser instead of expiring. On a `401` the job renews once and retries; if the playlist is not editable anymore (another account), it creates a new one for the station. It searches each pending song with `ytmusicapi`, creates one private playlist per station, avoids duplicates with the database and updates the header status (`synced`, `not found`, `pending`). It runs in a `QThreadPool` job with its own SQLite connection; no audio is downloaded.
 
 
 | Area | Widget | Height | Margins |

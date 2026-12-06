@@ -18,7 +18,7 @@
 - Run without activating the venv: `vlc-ui` launcher, `install-desktop.sh` and the default `QT_QPA_PLATFORM=xcb` in `main.py`
 - Theme selector in the top bar (three-dot icon): original design plus Catppuccin Latte, Frappé, Macchiato and Mocha; applies instantly and is saved with `QSettings`
 - Play-history drawer opened from the list icon in the control bar: radio songs grouped by day, covers, a station filter and the current song highlighted. Stored in SQLite at `~/.local/share/vlc-ui/history.db` (a repeated report of the same song is ignored)
-- Optional YouTube Music sync (`ytmusicapi` + `~/.config/vlc-ui/ytmusic_browser.json`): pending songs go to private per-station playlists in a background thread; the drawer header shows the sync state
+- Optional YouTube Music sync (`ytmusicapi` + a logged-in browser or `~/.config/vlc-ui/ytmusic_browser.json`): the session is renewed from the browser cookies automatically, pending songs go to private per-station playlists in a background thread, and the drawer header shows the sync state
 - Desktop integration: the `.desktop` entry sets `StartupWMClass=vlc-ui` and installs the icon in the hicolor theme, so Cinnamon's `grouped-window-list` shows the VLC icon instead of a generic one
 - libVLC playback embedded in the rounded video frame (X11 `set_xwindow`)
 - Play / pause
@@ -74,8 +74,10 @@ Not done:
 
 Tested by the owner. `main.py` sets `QT_QPA_PLATFORM=xcb` by default on Linux (an existing value wins); `vlc-ui` is the launcher; `install-desktop.sh` installs the `~/.local/bin/vlc-ui` symlink, the `.desktop` entry and the hicolor icon (`--uninstall` removes all three).
 
+The compiled executable is implemented with PyInstaller: `vlc-ui.spec` and `build-executable.sh` produce a single file at `dist/vlc-ui`, bundling Python, PySide6, the QML files, `assets/icons/` and `nowplaying.json`. `install-desktop.sh` prefers it over the launcher when it exists. libVLC and its plugins still come from the system VLC install. Tested here by launching the frozen build on X11; the optional packages (`dbus-fast`, `ytmusicapi`, `browser-cookie3`, `yt-dlp`) are bundled only when present in the build environment.
+
 Not done:
-- Compiled executable (PyInstaller or `pyside6-deploy`) and AppImage/Flatpak. QML files and `assets/icons/` would have to be bundled, and libVLC would still come from the system VLC install. Only worth it if the launcher is not enough.
+- AppImage/Flatpak and Windows/macOS builds.
 
 ## MPRIS: implemented, needs a test on Niri
 
@@ -122,7 +124,7 @@ Not done:
 
 The history is stored in SQLite at `~/.local/share/vlc-ui/history.db`. `HistoryStore` creates the `plays`, `yt_playlists` and `yt_matches` tables (and migrates older databases), records a song only when it differs from the last song of the same station, and exposes the rows and station list. `HistoryModel` turns them into a `QAbstractListModel` (title, artist, album, cover URL, time, day, station, current id). The list icon in the control bar emits `PlayerController.historyRequested`; `Window` opens/closes the `HistoryDrawer` (a `QQuickWidget` next to the video, width animated from 0 to 340 px) with `HistoryPanel.qml`.
 
-The optional `YtMusicSync` job searches each pending song with `ytmusicapi`, creates one private playlist per station and adds the songs in the background, without downloading audio. It only runs when `~/.config/vlc-ui/ytmusic_browser.json` exists; otherwise the drawer header says `YT Music: not set up`.
+The optional `YtMusicSync` job searches each pending song with `ytmusicapi`, creates one private playlist per station and adds the songs in the background, without downloading audio. It only runs when a browser session or `~/.config/vlc-ui/ytmusic_browser.json` exists; otherwise the drawer header says `YT Music: not set up`. `ytmusic_auth.py` refreshes the session from the cookies of the local browsers before each run and, on a `401`, the job renews the credentials and retries before reporting an error.
 
 Tested here offscreen:
 - `HistoryStore`: insert, dedupe of the same song per station, recent rows, station list.
@@ -133,7 +135,7 @@ Tested here offscreen:
 Needs a test on the owner's machine:
 - A real station (Antena 1) adds one row per song change to `~/.local/share/vlc-ui/history.db`, and the drawer shows it without duplicating.
 - The drawer opens next to the video with the real libVLC window, and the station chips filter the list.
-- With a valid `ytmusic_browser.json`: the private playlists appear on the test account, the same song is not added twice, and the header shows `YT Music: N synced`.
+- With a valid browser session (or `ytmusic_browser.json`): the private playlists appear on the test account, the same song is not added twice, and the header shows `YT Music: N synced`.
 
 Not done:
 - Local files are not recorded; the history is for radio songs (the schema is station-based).
@@ -175,12 +177,19 @@ Not done:
 | `history_store.py` | `HistoryStore`: SQLite play history at `~/.local/share/vlc-ui/history.db`, deduplication, station list and YouTube Music sync columns |
 | `history_model.py` | `HistoryModel`: rows and station list exposed to the history drawer |
 | `ytmusic_sync.py` | `YtMusicSync`: optional background sync to private YouTube Music playlists |
+| `ytmusic_auth.py` | Rebuilds the YouTube Music session from the cookies of the local browsers |
 | `menus.py` | `MenuController`: native theme selector menu styled with the current tokens |
 | `nowplaying.py` / `nowplaying.json` | Song titles from a station's own web API: polling thread, and the list of stations |
 | `tools/icy_probe.py` | Diagnostic: shows the ICY metadata, status pages and (with `--vlc`) the libVLC metadata of a radio URL |
 | `install-desktop.sh` | Installs/removes the `~/.local/bin/vlc-ui` symlink, the `.desktop` entry and the hicolor icon |
 
 ## Changelog
+
+### 2026-12-04 (automatic YouTube Music session renewal)
+- New `ytmusic_auth.py`: reads the YouTube cookies from the local browsers (Firefox and Firefox-based browsers such as Zen, directly from `cookies.sqlite`; Chromium browsers through the optional `browser-cookie3`) and rewrites `~/.config/vlc-ui/ytmusic_browser.json` in the `ytmusicapi browser` format, with a fresh `SAPISIDHASH`. Nothing is shown on screen and the browser is not started.
+- `ytmusic_sync.py`: refreshes the session from the browser before each run; on `401 Unauthorized` it renews the cookies, retries once and, if the stored playlist is not editable anymore (another account), creates a new playlist for the station. `available()` now accepts a browser session, so the auth file is optional.
+- The manual `ytmusicapi browser` steps became a fallback, and the README/troubleshooting explain the automatic renewal.
+
 
 ### 2026-12-03 (themes, history drawer, YouTube Music sync and desktop icon)
 - New `themes.py` (`FLAVORS`, `METRICS`, `mix`, `tokens_for`): original palette plus Catppuccin Latte, Frappé, Macchiato and Mocha. `theme.py` is now `ThemeState` (current flavor, tokens, flavors, `setFlavor`, `QSettings` persistence) and is passed to every `QQuickWidget` as the `theme` context property; `Theme.qml` and `qmldir` were removed.

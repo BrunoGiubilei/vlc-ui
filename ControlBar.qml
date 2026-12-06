@@ -30,6 +30,7 @@ Rectangle {
         x: 35.5 - width / 2
         y: (root.height - height) / 2
         source: "assets/icons/player_prev_button.svg"
+        onClicked: player.previous()
     }
 
     Item {
@@ -52,6 +53,7 @@ Rectangle {
         x: 135.5 - width / 2
         y: (root.height - height) / 2
         source: "assets/icons/player_next_button.svg"
+        onClicked: player.next()
     }
 
     // current time
@@ -160,7 +162,12 @@ Rectangle {
 
     // right-hand icons
     Icon { x: root.rx(1739); y: 15; source: "assets/icons/player_equalizer_button.svg" }
-    Icon { x: root.rx(1781); y: 15; source: "assets/icons/player_subtitles_button.svg" }
+    Icon {
+        x: root.rx(1781);
+        y: 15;
+        source: "assets/icons/player_subtitles_button.svg"
+        onClicked: player.toggleLyrics()
+    }
     Icon { x: root.rx(1823); y: 15; source: "assets/icons/player_mediasettings_button.svg" }
     // opens the history drawer (the tabs menu icon is reused until the playlist exists)
     Icon { x: root.rx(1870); y: 11; source: "assets/icons/player_tabsmenu_button.svg"; onClicked: player.toggleHistory() }
